@@ -205,6 +205,8 @@ h1{font-size:21px;line-height:1.2;margin:0;font-weight:600;letter-spacing:-.01em
 .ov-table tbody tr.row:hover td.plug-stale{background:var(--crit-bg)}
 .ov-cell{display:inline-flex;align-items:center;gap:6px;justify-content:flex-end;width:100%}
 .ov-cell .mk{font-size:11px;flex:none}
+.ov-table td.seen{font-variant-numeric:tabular-nums}
+.ov-table td.seen .ago{color:var(--muted);font-size:12px;margin-left:6px}
 td.st-in-band{color:var(--good)}
 td.st-none{color:var(--ink-2)}
 td.st-out-band{background:var(--warn-bg);color:var(--warning);font-weight:700}
@@ -953,11 +955,27 @@ footer.notes code{font-variant-numeric:tabular-nums;font-size:11.5px;background:
     return (state.data.latest || {})[deviceId] || null;
   }
 
+  // Each Seneye uploads every 30 minutes and the harvest runs every 30, so a
+  // healthy sump's newest reading is anything up to about an hour old. Past
+  // 75 minutes one upload has been missed; past three hours statusOf() already
+  // treats the sump as not reporting, and the age cell agrees with it.
+  var LATE_AFTER = 75 * 60, SILENT_AFTER = 3 * 3600;
+
+  function ageStatus(latest) {
+    if (!latest) return { kind: "offline", age: Infinity };
+    // Measured from the reader's clock, not from the harvest. If the harvest
+    // itself stops, every sump has to age with it, or the page would go on
+    // saying "just now" about readings that are days old.
+    var age = Math.max(0, today() - latest.t);
+    return { kind: age > SILENT_AFTER ? "offline" : age > LATE_AFTER ? "out-band" : "in-band",
+             age: age };
+  }
+
   function statusOf(deviceId, param) {
     var latest = latestFor(deviceId);
     var def = paramDef(param);
-    var stale = latest ? now() - latest.t : Infinity;
-    if (!latest || stale > 3 * 3600) return { kind: "offline", label: latest ? "no reading " + ago(stale) : "no data" };
+    var stale = latest ? Math.max(0, today() - latest.t) : Infinity;
+    if (!latest || stale > SILENT_AFTER) return { kind: "offline", label: latest ? "no reading " + ago(stale) : "no data" };
     if (latest.disconnected) return { kind: "offline", label: "device disconnected" };
     if (latest.out_of_water) return { kind: "critical", label: "sensor out of water" };
     var v = latest.values[param];
@@ -1041,7 +1059,7 @@ footer.notes code{font-variant-numeric:tabular-nums;font-size:11.5px;background:
     for (var k in latest) if (latest[k].t > newest) newest = latest[k].t;
     if (newest) {
       el("fresh-value").textContent = fmtTime(newest, true);
-      el("fresh-label").textContent = "most recent reading · " + ago(now() - newest);
+      el("fresh-label").textContent = "most recent reading · " + ago(Math.max(0, today() - newest));
     } else {
       el("fresh-value").textContent = "no readings";
       el("fresh-label").textContent = "";
@@ -1398,6 +1416,16 @@ footer.notes code{font-variant-numeric:tabular-nums;font-size:11.5px;background:
       th.scope = "col"; th.textContent = h[0];
       hr.appendChild(th);
     });
+    var thSeen = document.createElement("th");
+    thSeen.scope = "col";
+    thSeen.appendChild(document.createTextNode("Last reading"));
+    var seenLim = document.createElement("span");
+    seenLim.className = "lim";
+    seenLim.textContent = "every 30 min";
+    thSeen.appendChild(seenLim);
+    thSeen.title = "When this sump's Seneye last sent a reading. Amber after 75 minutes " +
+      "without one, grey (not reporting) after 3 hours.";
+    hr.appendChild(thSeen);
     params.forEach(function (def) {
       var th = document.createElement("th");
       th.scope = "col"; th.className = "n";
@@ -1455,7 +1483,7 @@ footer.notes code{font-variant-numeric:tabular-nums;font-size:11.5px;background:
         var sr = document.createElement("tr");
         sr.className = "sys";
         var td = document.createElement("td");
-        td.colSpan = params.length + (showPlugs ? 4 : 3);
+        td.colSpan = params.length + (showPlugs ? 5 : 4);
         td.textContent = d.system_label || ("System " + system);
         sr.appendChild(td);
         body.appendChild(sr);
@@ -1478,6 +1506,36 @@ footer.notes code{font-variant-numeric:tabular-nums;font-size:11.5px;background:
       tr.appendChild(tdTanks);
 
       var latest = latestFor(d.device_id);
+
+      // How old this sump's newest reading is. The header gives the newest
+      // reading across all nine, which stays fresh while one sump goes quiet,
+      // so each row carries its own.
+      var seen = ageStatus(latest);
+      var tdSeen = document.createElement("td");
+      tdSeen.className = "seen st-" + seen.kind;
+      if (latest) {
+        var seenWrap = document.createElement("span");
+        var seenMk = document.createElement("span");
+        seenMk.className = "mk"; seenMk.setAttribute("aria-hidden", "true");
+        seenMk.textContent = STATUS_MARK[seen.kind] + " ";
+        seenWrap.appendChild(seenMk);
+        seenWrap.appendChild(document.createTextNode(fmtTime(latest.t, seen.age > 20 * 3600)));
+        var seenAgo = document.createElement("span");
+        seenAgo.className = "ago";
+        seenAgo.textContent = ago(seen.age);
+        seenWrap.appendChild(seenAgo);
+        tdSeen.appendChild(seenWrap);
+        tdSeen.title = (d.sump || d.device_id) + " last sent a reading at " +
+          fmtTime(latest.t, true) + " (" + ago(seen.age) + ")" +
+          (seen.kind === "in-band" ? "." : seen.kind === "out-band"
+            ? ". At least one 30-minute upload has been missed."
+            : ". Check the Seneye's power, USB link and Wi-Fi.");
+      } else {
+        tdSeen.textContent = "no data";
+        tdSeen.title = "No reading from " + (d.sump || d.device_id) + " in the data window.";
+      }
+      tr.appendChild(tdSeen);
+
       // One entry per sump, however many of its cells are red. Five parameters
       // going quiet together is one silent sensor, not five problems.
       var faults = [], offline = false;
@@ -1560,8 +1618,14 @@ footer.notes code{font-variant-numeric:tabular-nums;font-size:11.5px;background:
 
       var name = d.sump || d.device_id;
       if (offline) {
-        trouble.push({ sump: name, kind: "offline", text: name + " is not reporting" });
-      } else if (faults.length) {
+        trouble.push({ sump: name, kind: "offline", text: name + " is not reporting" +
+          (latest ? " (last reading " + fmtTime(latest.t, true) + ")" : "") });
+      } else if (seen.kind === "out-band") {
+        if (STATUS_RANK["out-band"] > STATUS_RANK[worst]) worst = "out-band";
+        trouble.push({ sump: name, kind: "out-band",
+                       text: name + " has not reported for " + ago(seen.age).replace(" ago", "") });
+      }
+      if (!offline && faults.length) {
         var worstHere = faults.some(function (f) { return f.kind === "critical"; })
           ? "critical" : "out-band";
         trouble.push({ sump: name, kind: worstHere, text: name + " " +
@@ -3852,7 +3916,32 @@ footer.notes code{font-variant-numeric:tabular-nums;font-size:11.5px;background:
     var devices = data.devices || [];
     state.device = devices.length ? devices[0].device_id : null;
     renderAll();
+    if (!refreshTimer && !window.NURSERY_DATA) refreshTimer = setInterval(refresh, REFRESH_EVERY);
   }
+
+  // A screen left open in the nursery should not freeze on the reading it
+  // loaded with. Every five minutes it fetches the data again and redraws the
+  // header and the all-sumps table, so the per-sump ages keep counting and a
+  // sump that has gone quiet turns amber, then grey, without a reload. The
+  // charts below are left alone so nobody loses their place in them; they
+  // pick up the new data the next time they are redrawn.
+  var REFRESH_EVERY = 5 * 60 * 1000, refreshTimer = null;
+  function refresh() {
+    if (document.hidden) return;
+    fetch("data/nursery.json", { cache: "no-store" })
+      .then(function (r) { if (!r.ok) throw new Error("HTTP " + r.status); return r.json(); })
+      .then(function (data) {
+        if (data.generated_at !== state.data.generated_at) {
+          state.data = data;
+          rawFloor = recordFloor = null;
+        }
+      })
+      .catch(function () { /* keep the old data; the ages below will show it is old */ })
+      .then(function () { renderHeader(); renderOverview(); scheduleHeightReport(); });
+  }
+  document.addEventListener("visibilitychange", function () {
+    if (!document.hidden && refreshTimer) refresh();
+  });
 
   function fail(message) {
     var host = el("systems");
