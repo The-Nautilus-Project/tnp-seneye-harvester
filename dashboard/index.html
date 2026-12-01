@@ -631,6 +631,8 @@ footer.notes code{font-variant-numeric:tabular-nums;font-size:11.5px;background:
 
   <section id="view-chillers" hidden></section>
 
+  <section id="view-air" hidden></section>
+
   <section id="view-insitu" hidden>
   <section class="lab" id="lab" hidden>
     <div class="lab-head">
@@ -683,6 +685,9 @@ footer.notes code{font-variant-numeric:tabular-nums;font-size:11.5px;background:
     device: null,
     analyte: null,
     view: "sensor",
+    airRange: "all",
+    airMode: "daily",
+    airCompare: true,
     tz: "Europe/Gibraltar"
   };
 
@@ -1307,6 +1312,13 @@ footer.notes code{font-variant-numeric:tabular-nums;font-size:11.5px;background:
             ? " It is currently offline, so this is the last value it sent."
             : stale ? " It has been quiet longer than expected, which is worth a look."
             : "");
+        // The tile opens the long-term air charts.
+        chip.style.cursor = "pointer";
+        chip.tabIndex = 0;
+        chip.setAttribute("role", "button");
+        chip.title += " Click for the long-term air record.";
+        chip.addEventListener("click", function () { state.view = "air"; renderAll(); el("views").scrollIntoView({ behavior: "smooth" }); });
+        chip.addEventListener("keydown", function (e) { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); chip.click(); } });
         box.appendChild(chip);
         shown++;
       });
@@ -3532,6 +3544,7 @@ footer.notes code{font-variant-numeric:tabular-nums;font-size:11.5px;background:
   var VIEWS = [
     { key: "sensor", label: "Seneye sensors" },
     { key: "chillers", label: "Chillers" },
+    { key: "air", label: "Nursery air" },
     { key: "insitu", label: "In-situ samples" }
   ];
 
@@ -3544,6 +3557,7 @@ footer.notes code{font-variant-numeric:tabular-nums;font-size:11.5px;background:
       // No schedule configured, or no plug history to judge it against, and
       // the tab would only ever say so.
       if (view.key === "chillers" && !scheduleState()) return;
+      if (view.key === "air" && !airData()) return;
       var b = document.createElement("button");
       b.type = "button";
       b.textContent = view.label;
@@ -3554,7 +3568,389 @@ footer.notes code{font-variant-numeric:tabular-nums;font-size:11.5px;background:
     });
     el("view-sensor").hidden = state.view !== "sensor";
     el("view-chillers").hidden = state.view !== "chillers";
+    el("view-air").hidden = state.view !== "air";
     el("view-insitu").hidden = state.view !== "insitu";
+  }
+
+  // ---- nursery air: long-term air temperature and humidity ---------------
+
+  // The air sensor has been logged since it was installed, but until this view
+  // the page only ever showed its latest value. The air is context for the
+  // water, not another sump, so it gets a tab of its own rather than a row in
+  // the overview, and the mean water temperature can be laid over it.
+
+  var AIR_RAW_DAYS = 30;   // individual air readings in the data file go back this far
+  var AIR_MIN_DAY_N = 4;   // fewer readings than this and a day is left off the daily chart
+
+  function airData() {
+    var a = state.data.ambient || {};
+    return a.enabled ? a : null;
+  }
+
+  function airRawFloor() {
+    var a = airData();
+    if (!a || !a.readings || !a.readings.length) return Infinity;
+    return a.readings[0][1];
+  }
+
+  function airWindow() {
+    var secs = null;
+    RANGES.forEach(function (r) { if (r.key === state.airRange) secs = r.seconds; });
+    var end = today();
+    return { from: secs === null ? -Infinity : end - secs, to: end, secs: secs };
+  }
+
+  // Raw readings only reach back thirty days, so a longer window is drawn
+  // from the daily statistics, which cover the whole record.
+  function airDrawDaily() {
+    var w = airWindow();
+    return state.airMode === "daily" || w.from < airRawFloor() - 3600;
+  }
+
+  function airRaw(key) {
+    var a = airData(), w = airWindow(), i = a.columns.indexOf(key), out = [];
+    if (i < 0) return out;
+    a.readings.forEach(function (r) {
+      if (r[1] >= w.from && r[1] <= w.to && r[i] !== null && r[i] !== undefined) out.push({ t: r[1], v: r[i] });
+    });
+    return out;
+  }
+
+  function airDaily(key) {
+    var a = airData(), w = airWindow(), out = [];
+    (a.daily || []).forEach(function (d) {
+      var s = d[key];
+      if (!s || s.mean === null || s.mean === undefined) return;
+      // A day with only a couple of readings (the install day, an outage) has
+      // no real mean or spread and draws a spike. It stays in the table.
+      if ((s.n || 0) < AIR_MIN_DAY_N) return;
+      var mid = d.day + DAY / 2;
+      if (mid < w.from - DAY / 2 || mid > w.to + DAY / 2) return;
+      out.push({ t: mid, n: s.n, mean: s.mean, sd: s.sd || 0, min: s.min, max: s.max });
+    });
+    return out.sort(function (x, y) { return x.t - y.t; });
+  }
+
+  // Mean water temperature across every sump, as daily means or hourly bins,
+  // so it lines up with whichever air series is on screen.
+  function waterSeries(daily) {
+    var byKey = {};
+    if (daily) {
+      (state.data.daily || []).forEach(function (d) {
+        var s = d.temperature;
+        if (!s || s.mean === null || s.mean === undefined) return;
+        var k = d.day + DAY / 2;
+        (byKey[k] = byKey[k] || []).push(s.mean);
+      });
+    } else {
+      var ti = colIndex("temperature");
+      if (ti < 0) return [];
+      (state.data.readings || []).forEach(function (r) {
+        var v = r[ti];
+        if (v === null || v === undefined) return;
+        var k = Math.floor(r[1] / 3600) * 3600 + 1800;
+        (byKey[k] = byKey[k] || []).push(v);
+      });
+    }
+    var w = airWindow();
+    return Object.keys(byKey).map(Number).filter(function (k) {
+      return k >= w.from - DAY / 2 && k <= w.to + DAY / 2;
+    }).sort(function (x, y) { return x - y; }).map(function (k) {
+      var xs = byKey[k], sum = 0;
+      xs.forEach(function (v) { sum += v; });
+      return { t: k, v: sum / xs.length };
+    });
+  }
+
+  // Window statistics. From the daily rows the overall mean and SD are pooled
+  // properly (within-day spread plus between-day spread), not averaged.
+  function airStats(daily, series) {
+    if (!series.length) return null;
+    if (!daily) {
+      var n = series.length, sum = 0, lo = Infinity, hi = -Infinity;
+      series.forEach(function (p) { sum += p.v; if (p.v < lo) lo = p.v; if (p.v > hi) hi = p.v; });
+      var mean = sum / n, ss = 0;
+      series.forEach(function (p) { ss += (p.v - mean) * (p.v - mean); });
+      return { n: n, mean: mean, sd: n > 1 ? Math.sqrt(ss / (n - 1)) : null, min: lo, max: hi };
+    }
+    var N = 0, S = 0, mn = Infinity, mx = -Infinity;
+    series.forEach(function (p) { N += p.n; S += p.n * p.mean; if (p.min < mn) mn = p.min; if (p.max > mx) mx = p.max; });
+    var M = S / N, V = 0;
+    series.forEach(function (p) { V += p.n * (p.sd * p.sd + (p.mean - M) * (p.mean - M)); });
+    return { n: N, mean: M, sd: Math.sqrt(V / N), min: mn, max: mx };
+  }
+
+  function airChart(host, def, withWater) {
+    var daily = airDrawDaily();
+    var series = daily ? airDaily(def.key) : airRaw(def.key);
+    var water = withWater ? waterSeries(daily) : [];
+    // Water is only drawn where there is air to compare it with.
+    if (series.length && water.length) {
+      var a0 = series[0].t, a1 = series[series.length - 1].t;
+      water = water.filter(function (p) { return p.t >= a0 && p.t <= a1; });
+    }
+
+    var box = document.createElement("section");
+    box.className = "detail";
+    var head = document.createElement("div");
+    head.className = "detail-head";
+    var h2 = document.createElement("h2");
+    h2.textContent = "Nursery air · " + def.label;
+    head.appendChild(h2);
+    var meta = document.createElement("span");
+    meta.className = "meta";
+    var devs = (airData().devices || []);
+    meta.textContent = (devs[0] && devs[0].location ? devs[0].location + " · " : "") +
+      (def.band ? "expected " + def.band[0] + "–" + def.band[1] + " " + def.unit : "");
+    head.appendChild(meta);
+    box.appendChild(head);
+
+    var stats = airStats(daily, series);
+    var statsNode = document.createElement("div");
+    statsNode.className = "detail-stats";
+    var span = series.length ? spanWords(series[series.length - 1].t - series[0].t + (daily ? DAY : 0)) : "";
+    writeStatLine(statsNode, stats, def, stats ? { k: "n", v: stats.n.toLocaleString("en-GB") +
+      " readings" + (span ? " across " + span : "") } : null);
+    box.appendChild(statsNode);
+
+    var legend = document.createElement("div");
+    legend.className = "legend";
+    function item(colour, label, asLine) {
+      var s = document.createElement("span"), sw = document.createElement("span");
+      sw.className = asLine ? "swatch line" : "swatch";
+      if (asLine) sw.style.color = colour; else sw.style.background = colour;
+      s.appendChild(sw); s.appendChild(document.createTextNode(label));
+      legend.appendChild(s);
+    }
+    if (daily) {
+      item("var(--series)", "daily mean");
+      item("var(--sd-wash)", "±1 SD");
+      item("var(--series-faint)", "daily min–max");
+    } else {
+      item("var(--series)", "reading");
+    }
+    if (water.length) item("var(--teal)", daily ? "mean water temperature, all sumps (daily)"
+                                                : "mean water temperature, all sumps (hourly)");
+    if (def.band) item("var(--band-line)", "expected range", true);
+    box.appendChild(legend);
+
+    var chartBox = document.createElement("div");
+    chartBox.className = "chart-box";
+    var node = svg("svg", { "class": "chart", role: "img", "aria-label": def.label + " time series" });
+    var tip = document.createElement("div");
+    tip.className = "tooltip";
+    chartBox.appendChild(node);
+    chartBox.appendChild(tip);
+    box.appendChild(chartBox);
+    host.appendChild(box);
+
+    var W = 900, H = 340, m = { top: 14, right: 16, bottom: 28, left: 54 };
+    node.setAttribute("viewBox", "0 0 " + W + " " + H);
+    node.setAttribute("preserveAspectRatio", "none");
+    if (series.length < 2) {
+      var t = svg("text", { x: W / 2, y: H / 2, "text-anchor": "middle", fill: "var(--muted)", "font-size": "13" });
+      t.textContent = "Not enough air readings in this window.";
+      node.appendChild(t);
+      return;
+    }
+
+    var lo = Infinity, hi = -Infinity;
+    series.forEach(function (p) {
+      (daily ? [p.min, p.max] : [p.v]).forEach(function (v) { if (v < lo) lo = v; if (v > hi) hi = v; });
+    });
+    water.forEach(function (p) { if (p.v < lo) lo = p.v; if (p.v > hi) hi = p.v; });
+    if (def.band) {
+      var dataSpan = Math.max(hi - lo, 1);
+      if (def.band[0] < lo && def.band[0] > lo - dataSpan * 0.6) lo = def.band[0];
+      if (def.band[1] > hi && def.band[1] < hi + dataSpan * 0.6) hi = def.band[1];
+    }
+    var minSpan = Math.pow(10, -(def.precision || 0)) * 4;
+    if (hi - lo < minSpan) { var mid = (hi + lo) / 2; lo = mid - minSpan / 2; hi = mid + minSpan / 2; }
+    var pad = (hi - lo) * 0.08; lo -= pad; hi += pad;
+    var t0 = series[0].t, t1 = series[series.length - 1].t;
+    if (t1 === t0) t1 = t0 + 1;
+    var x = function (tv) { return m.left + (tv - t0) / (t1 - t0) * (W - m.left - m.right); };
+    var y = function (v) { return H - m.bottom - (v - lo) / (hi - lo) * (H - m.top - m.bottom); };
+
+    niceTicks(lo, hi, 5).forEach(function (v) {
+      node.appendChild(svg("line", { x1: m.left, x2: W - m.right, y1: y(v), y2: y(v), stroke: "var(--grid)" }));
+      var lab = svg("text", { x: m.left - 8, y: y(v) + 4, "text-anchor": "end", "font-size": "11", fill: "var(--muted)" });
+      lab.textContent = fmt(v, Math.max(0, (def.precision || 0) - 1));
+      node.appendChild(lab);
+    });
+    var spanS = t1 - t0, step = spanS <= 2 * DAY ? 6 * 3600 : spanS <= 10 * DAY ? DAY
+             : spanS <= 45 * DAY ? 7 * DAY : spanS <= 150 * DAY ? 14 * DAY : 30 * DAY;
+    var first = Math.ceil(t0 / step) * step;
+    for (var tk = first; tk <= t1; tk += step) {
+      var tl = svg("text", { x: x(tk), y: H - 8, "text-anchor": "middle", "font-size": "11", fill: "var(--muted)" });
+      tl.textContent = step < DAY ? fmtTime(tk, spanS > DAY) : fmtDate(tk).replace(/ \d{4}$/, "");
+      node.appendChild(tl);
+    }
+    if (def.band) def.band.forEach(function (b) {
+      if (b < lo || b > hi) return;
+      node.appendChild(svg("line", { x1: m.left, x2: W - m.right, y1: y(b), y2: y(b),
+        stroke: "var(--band-line)", "stroke-dasharray": "5 4", "vector-effect": "non-scaling-stroke" }));
+    });
+
+    function band(upper, lower, fill) {
+      var d = series.map(function (p, i) { return (i ? "L" : "M") + x(p.t) + "," + y(upper(p)); }).join("") +
+        series.slice().reverse().map(function (p) { return "L" + x(p.t) + "," + y(lower(p)); }).join("") + "Z";
+      node.appendChild(svg("path", { d: d, fill: fill, stroke: "none" }));
+    }
+    function line(pts, key, colour, width) {
+      var d = pts.map(function (p, i) { return (i ? "L" : "M") + x(p.t) + "," + y(p[key]); }).join("");
+      node.appendChild(svg("path", { d: d, fill: "none", stroke: colour, "stroke-width": width,
+        "stroke-linejoin": "round", "vector-effect": "non-scaling-stroke" }));
+    }
+    if (daily) {
+      band(function (p) { return p.max; }, function (p) { return p.min; }, "var(--series-faint)");
+      band(function (p) { return p.mean + p.sd; }, function (p) { return p.mean - p.sd; }, "var(--sd-wash)");
+    }
+    if (water.length > 1) line(water, "v", "var(--teal)", 1.8);
+    line(series, daily ? "mean" : "v", "var(--series)", 2);
+
+    // hover: nearest point in time, with the water value at that moment
+    var guide = svg("line", { y1: m.top, y2: H - m.bottom, stroke: "var(--muted)", "stroke-dasharray": "2 3",
+                              opacity: 0, "vector-effect": "non-scaling-stroke" });
+    node.appendChild(guide);
+    function nearest(arr, tv) {
+      var best = null, bd = Infinity;
+      arr.forEach(function (p) { var d = Math.abs(p.t - tv); if (d < bd) { bd = d; best = p; } });
+      return best;
+    }
+    function row(k, v) {
+      var r = document.createElement("div"); r.className = "t-row";
+      var a = document.createElement("span"); a.textContent = k;
+      var b = document.createElement("b"); b.textContent = v;
+      r.appendChild(a); r.appendChild(b); return r;
+    }
+    node.addEventListener("mousemove", function (ev) {
+      var rect = node.getBoundingClientRect();
+      var px = (ev.clientX - rect.left) / rect.width * W;
+      var tv = t0 + (px - m.left) / (W - m.left - m.right) * (t1 - t0);
+      var p = nearest(series, tv);
+      if (!p) return;
+      guide.setAttribute("x1", x(p.t)); guide.setAttribute("x2", x(p.t)); guide.setAttribute("opacity", 1);
+      tip.textContent = "";
+      var tt = document.createElement("div"); tt.className = "t-time";
+      tt.textContent = daily ? fmtDate(p.t) : fmtTime(p.t, true);
+      tip.appendChild(tt);
+      var u = def.unit ? " " + def.unit : "";
+      if (daily) {
+        tip.appendChild(row("mean", fmt(p.mean, def.precision) + u));
+        tip.appendChild(row("±1 SD", fmt(p.sd, def.precision)));
+        tip.appendChild(row("range", fmt(p.min, def.precision) + "–" + fmt(p.max, def.precision)));
+        tip.appendChild(row("n", String(p.n)));
+      } else {
+        tip.appendChild(row(def.label, fmt(p.v, def.precision) + u));
+      }
+      var wv = water.length ? nearest(water, p.t) : null;
+      if (wv && Math.abs(wv.t - p.t) <= (daily ? DAY : 3600)) tip.appendChild(row("water", fmt(wv.v, 2) + " °C"));
+      var left = (x(p.t) / W) * rect.width;
+      tip.style.left = Math.min(Math.max(left + 12, 0), rect.width - 160) + "px";
+      tip.style.top = "8px";
+      tip.style.opacity = 1;
+    });
+    node.addEventListener("mouseleave", function () { tip.style.opacity = 0; guide.setAttribute("opacity", 0); });
+  }
+
+  function airTable(host) {
+    var a = airData(), keys = (a.parameters || []);
+    var details = document.createElement("details");
+    details.className = "table-block";
+    var summary = document.createElement("summary");
+    var ss = document.createElement("span"); ss.textContent = "Daily statistics (nursery air)";
+    summary.appendChild(ss); details.appendChild(summary);
+    var scroll = document.createElement("div"); scroll.className = "table-scroll";
+    var table = document.createElement("table");
+    var thead = document.createElement("thead"), hr = document.createElement("tr");
+    var header = ["Day", "n"];
+    keys.forEach(function (p) {
+      ["mean", "min", "max", "sd"].forEach(function (s) { header.push(p.label + " " + s + (p.unit ? " (" + p.unit + ")" : "")); });
+    });
+    header.forEach(function (h) { var th = document.createElement("th"); th.textContent = h; hr.appendChild(th); });
+    thead.appendChild(hr); table.appendChild(thead);
+    var tbody = document.createElement("tbody"), rows = [];
+    (a.daily || []).slice().sort(function (x, y) { return y.day - x.day; }).forEach(function (d) {
+      var r = [isoDay(d.day), d.n];
+      keys.forEach(function (p) {
+        var s = d[p.key] || {};
+        ["mean", "min", "max", "sd"].forEach(function (k) { r.push(s[k] === undefined || s[k] === null ? "" : fmt(s[k], p.precision)); });
+      });
+      rows.push(r);
+      var tr = document.createElement("tr");
+      r.forEach(function (v) { var td = document.createElement("td"); td.textContent = v; tr.appendChild(td); });
+      tbody.appendChild(tr);
+    });
+    table.appendChild(tbody); scroll.appendChild(table); details.appendChild(scroll);
+    var foot = document.createElement("div"); foot.className = "table-foot";
+    var note = document.createElement("span");
+    note.textContent = rows.length + " days, newest first. Days run midnight to midnight UTC.";
+    foot.appendChild(note);
+    var b1 = document.createElement("button"); b1.type = "button"; b1.className = "ghost-btn";
+    b1.textContent = "Download daily statistics (CSV)";
+    b1.addEventListener("click", function () {
+      var days = (a.daily || []).map(function (d) { return d.day; });
+      deliver(filenameFor("air-daily", Math.min.apply(null, days), Math.max.apply(null, days)),
+              toCsv(header, rows.slice().reverse()), b1);
+    });
+    var b2 = document.createElement("button"); b2.type = "button"; b2.className = "ghost-btn";
+    b2.textContent = "Download every reading, last " + AIR_RAW_DAYS + " days (CSV)";
+    b2.addEventListener("click", function () {
+      var cols = a.columns.slice(2);
+      var h = ["time_utc"].concat(cols.map(function (c) {
+        var p = keys.filter(function (k) { return k.key === c; })[0];
+        return p ? p.label + (p.unit ? " (" + p.unit + ")" : "") : c;
+      }));
+      var rs = a.readings.map(function (r) { return [new Date(r[1] * 1000).toISOString().slice(0, 16).replace("T", " ")].concat(r.slice(2)); });
+      deliver(filenameFor("air-readings", a.readings[0][1], a.readings[a.readings.length - 1][1]), toCsv(h, rs), b2);
+    });
+    foot.appendChild(b1); foot.appendChild(b2);
+    details.appendChild(foot);
+    host.appendChild(details);
+  }
+
+  function renderAirView() {
+    var host = el("view-air");
+    host.textContent = "";
+    var a = airData();
+    if (!a) return;
+
+    var controls = document.createElement("div");
+    controls.className = "controls";
+    function control(label, items, active, pick) {
+      var c = document.createElement("div"); c.className = "control"; c.setAttribute("role", "group");
+      var s = document.createElement("span"); s.textContent = label; c.appendChild(s);
+      var seg = document.createElement("div"); seg.className = "segmented"; seg.setAttribute("role", "group");
+      seg.setAttribute("aria-label", label);
+      buildSegmented(seg, items, active, pick);
+      c.appendChild(seg); controls.appendChild(c);
+      return seg;
+    }
+    control("Window", RANGES, state.airRange, function (k) { state.airRange = k; renderAirView(); });
+    var modeSeg = control("Series", [{ key: "raw", label: "Raw readings" }, { key: "daily", label: "Daily mean ±1 SD" }],
+      airDrawDaily() ? "daily" : "raw", function (k) { state.airMode = k; renderAirView(); });
+    if (airWindow().from < airRawFloor() - 3600) {
+      var rawBtn = modeSeg.querySelector("button");
+      rawBtn.disabled = true;
+      rawBtn.title = "Individual air readings go back " + AIR_RAW_DAYS + " days; longer windows use daily statistics.";
+    }
+    control("Compare", [{ key: "water", label: "Water temperature" }, { key: "none", label: "None" }],
+      state.airCompare ? "water" : "none", function (k) { state.airCompare = k === "water"; renderAirView(); });
+    host.appendChild(controls);
+
+    (a.parameters || []).forEach(function (def) {
+      airChart(host, def, state.airCompare && def.key === "air_temperature");
+    });
+
+    var note = document.createElement("p");
+    note.className = "model-note";
+    var first = (a.daily || []).length ? a.daily[0].day : null;
+    note.textContent = "The sensor reports when a value changes, so a still room produces fewer readings. " +
+      (first ? "Air records start on " + fmtDate(first) + ". " : "") +
+      "Water temperature is the mean of every sump reporting at the time.";
+    host.appendChild(note);
+    airTable(host);
   }
 
   // ---- export ----------------------------------------------------------
@@ -3898,6 +4294,8 @@ footer.notes code{font-variant-numeric:tabular-nums;font-size:11.5px;background:
       el("slides-strip").hidden = true;
       el("sched").hidden = true;
       renderChillers();
+    } else if (state.view === "air") {
+      renderAirView();
     } else {
       el("slides-strip").hidden = true;
       el("sched").hidden = true;
