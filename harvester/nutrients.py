@@ -259,6 +259,63 @@ def sump_code(tank_id: str, sumps: dict[str, Any] | None = None) -> str | None:
     return code
 
 
+def _is_serial(text: str) -> bool:
+    """True when a date cell held a real date (an Excel serial) rather than text."""
+    try:
+        float(text.strip())
+        return True
+    except ValueError:
+        return False
+
+
+def _check_block_date(raw: str, parsed: dt.date, previous: dt.date | None,
+                      today: dt.date) -> dt.date:
+    """Catch a sampling date whose day and month were swapped on entry.
+
+    Google Sheets turns a typed date into a real date using the file's
+    locale. Under a US locale 10/11/26 becomes 11 October and 04/12/26
+    becomes 12 April, while 20/10/26 cannot be a US date and stays as text.
+    The cell still displays what was typed, so nobody sees it, and the
+    harvester reads the stored date. That is how the 10 Nov and 4 Dec 2026
+    rounds were filed under 11 Oct and 12 Apr and vanished from "latest".
+
+    Rounds are entered top to bottom in date order, so a real date that falls
+    before the round above it, or in the future, is suspect. When swapping its
+    day and month puts it back in order and not in the future, the swap is
+    applied and logged. Otherwise the date is kept as it is and a warning
+    names the row, because guessing further would be worse than asking.
+    Text dates are already read day-first and are only warned about.
+    """
+    out_of_order = previous is not None and parsed < previous
+    in_future = parsed > today
+    if not (out_of_order or in_future):
+        return parsed
+
+    if _is_serial(raw) and parsed.day <= 12:
+        try:
+            swapped = dt.date(parsed.year, parsed.day, parsed.month)
+        except ValueError:
+            swapped = None
+        if swapped and swapped <= today and (previous is None or swapped >= previous):
+            print(
+                f"nutrients: date stored as {parsed.isoformat()} read as "
+                f"{swapped.isoformat()} (day and month swapped on entry, "
+                "usually the spreadsheet locale reading dates month-first). "
+                "Retype it in the workbook with File > Settings > Locale set "
+                "to United Kingdom.",
+                file=sys.stderr,
+            )
+            return swapped
+
+    reason = "is before the round above it" if out_of_order else "is in the future"
+    print(
+        f"nutrients: WARNING sampling date {parsed.isoformat()} {reason}. "
+        "Check the date typed in the workbook.",
+        file=sys.stderr,
+    )
+    return parsed
+
+
 # -- column matching -------------------------------------------------------
 
 
@@ -319,6 +376,7 @@ def build_records(
     rows: list[dict[str, str]],
     sumps: dict[str, Any] | None = None,
     date_is_serial: bool = True,
+    today: dt.date | None = None,
 ) -> list[dict[str, Any]]:
     """Turn raw spreadsheet rows into one record per sample.
 
@@ -332,6 +390,8 @@ def build_records(
     current_observer: str | None = None
     records: list[dict[str, Any]] = []
     skipped: list[str] = []
+    previous_block: dt.date | None = None
+    today = today or dt.date.today()
 
     def cell(row: dict[str, str], field: str) -> str | None:
         key = columns.get(field)
@@ -342,6 +402,8 @@ def build_records(
         if raw_date:
             parsed = _excel_date(raw_date)
             if parsed:
+                parsed = _check_block_date(raw_date, parsed, previous_block, today)
+                previous_block = max(previous_block or parsed, parsed)
                 current_date = parsed
                 current_time = _excel_time(cell(row, "time"))
                 current_observer = cell(row, "observer")
@@ -660,7 +722,23 @@ def load(store, config: dict[str, Any], root: str) -> int:
             print("nutrients: no source configured and no workbook on disk, skipping")
             return 0
 
-    written = store.upsert_nutrients(records)
+    # A complete read of the workbook is the record of truth, so the table is
+    # replaced to match it: that is what removes rows whose date was wrong
+    # once the date is corrected. The guard covers a read that came back
+    # much shorter than what is stored (a half-cleared sheet, the wrong tab),
+    # where wiping the table would lose data; then rows are only upserted.
+    existing = store.query("SELECT COUNT(*) AS n FROM nutrients")[0]["n"] or 0
+    if existing and len(records) < existing // 2:
+        print(
+            f"nutrients: WARNING the {source} gave {len(records)} sample(s) but "
+            f"{existing} are stored, so stored samples were kept and only "
+            "updated. Check the workbook has not been cleared or moved to "
+            "another tab.",
+            file=sys.stderr,
+        )
+        written = store.upsert_nutrients(records)
+    else:
+        written = store.replace_nutrients(records)
     newest = max((r["sample_date"] for r in records), default=None)
     print(f"nutrients: {len(records)} sample(s) from the {source}, {written} written"
           + (f", newest {newest}" if newest else ""))

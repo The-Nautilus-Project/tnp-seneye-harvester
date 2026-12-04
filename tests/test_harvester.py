@@ -1992,6 +1992,110 @@ class TestWorkbookRoute(unittest.TestCase):
         store.close()
 
 
+class TestSwappedDates(unittest.TestCase):
+    """Dates typed day-first but stored month-first by the sheet's locale.
+
+    The real case from Dec 2026: 20/10/26 stayed as text, while 10/11/26 and
+    04/12/26 became real dates for 11 Oct and 12 Apr, so neither round ever
+    showed as the newest one on the dashboard.
+    """
+
+    @staticmethod
+    def serial(day):
+        return str((dt.datetime.combine(day, dt.time()) - dt.datetime(1899, 12, 30)).days)
+
+    def rows(self):
+        head = {"B": "Date", "C": "Time", "D": "Tank ID", "E": "Temp (\u00b0C)",
+                "F": "Salinity (ppt)", "G": "pH"}
+        return [
+            head,
+            {"B": "20/10/26", "C": "10:43", "D": "SA12", "E": "16.0", "F": "35.3", "G": "8.0"},
+            {"B": self.serial(dt.date(2026, 10, 11)), "C": "15:38", "D": "SA12",
+             "E": "16.6", "F": "35.2"},
+            {"B": self.serial(dt.date(2026, 4, 12)), "C": "13:30", "D": "SA12",
+             "E": "15.8", "F": "35.0", "G": "8.1"},
+        ]
+
+    def test_swapped_serial_dates_are_put_back(self):
+        from harvester.nutrients import build_records
+        err, original = io.StringIO(), sys.stderr
+        sys.stderr = err
+        try:
+            records = build_records(self.rows(), {"SA12": {}}, today=dt.date(2026, 12, 4))
+        finally:
+            sys.stderr = original
+        self.assertEqual([r["sample_date"] for r in records],
+                         ["2026-10-20", "2026-11-10", "2026-12-04"])
+        self.assertIn("day and month swapped", err.getvalue())
+
+    def test_an_out_of_order_text_date_is_kept_and_warned(self):
+        from harvester.nutrients import build_records
+        rows = self.rows()[:2] + [{"B": "15/10/26", "D": "SA12", "E": "16.1"}]
+        err, original = io.StringIO(), sys.stderr
+        sys.stderr = err
+        try:
+            records = build_records(rows, {"SA12": {}}, today=dt.date(2026, 12, 4))
+        finally:
+            sys.stderr = original
+        self.assertEqual(records[-1]["sample_date"], "2026-10-15")
+        self.assertIn("before the round above it", err.getvalue())
+
+    def test_an_in_order_serial_date_is_left_alone(self):
+        from harvester.nutrients import build_records
+        rows = self.rows()[:2] + [{"B": self.serial(dt.date(2026, 11, 3)), "D": "SA12", "E": "16"}]
+        records = build_records(rows, {"SA12": {}}, today=dt.date(2026, 12, 4))
+        self.assertEqual(records[-1]["sample_date"], "2026-11-03")
+
+
+class TestReplaceNutrients(unittest.TestCase):
+
+    def record(self, day, **extra):
+        base = {"sample_date": day, "sump_code": "SA12", "sample_time": None,
+                "observer": None, "notes": None}
+        base.update(extra)
+        return base
+
+    def test_a_corrected_date_removes_the_wrongly_dated_row(self):
+        store = Store("sqlite:///:memory:")
+        store.migrate()
+        store.upsert_nutrients([self.record("2026-10-20", temp_c=16.0),
+                                self.record("2026-10-11", temp_c=16.6)])
+        store.replace_nutrients([self.record("2026-10-20", temp_c=16.0),
+                                 self.record("2026-11-10", temp_c=16.6)])
+        days = [r["sample_date"] for r in
+                store.query("SELECT sample_date FROM nutrients ORDER BY sample_date")]
+        self.assertEqual(days, ["2026-10-20", "2026-11-10"])
+        store.close()
+
+    def test_an_empty_read_never_clears_the_table(self):
+        store = Store("sqlite:///:memory:")
+        store.migrate()
+        store.upsert_nutrients([self.record("2026-10-20", temp_c=16.0)])
+        self.assertEqual(store.replace_nutrients([]), 0)
+        self.assertEqual(len(store.query("SELECT * FROM nutrients")), 1)
+        store.close()
+
+    def test_a_much_shorter_read_is_upserted_not_replaced(self):
+        from harvester import nutrients
+        store = Store("sqlite:///:memory:")
+        store.migrate()
+        store.upsert_nutrients([self.record(f"2026-09-{d:02d}", temp_c=16.0)
+                                for d in range(1, 11)])
+        config = {"sumps": {"SA12": {}},
+                  "nutrients": {"workbook_url": "https://drive.google.com/file/d/" + "a" * 30,
+                                "cache": None}}
+        err, original = io.StringIO(), sys.stderr
+        sys.stderr = err
+        try:
+            with _urlopen_returning(_tiny_xlsx(SHEET_ROWS[:2])):
+                nutrients.load(store, config, ".")
+        finally:
+            sys.stderr = original
+        self.assertEqual(len(store.query("SELECT * FROM nutrients")), 11)
+        self.assertIn("stored samples were kept", err.getvalue())
+        store.close()
+
+
 class _urlopen_returning:
     """Make urllib hand back these bytes, for the length of a block.
 

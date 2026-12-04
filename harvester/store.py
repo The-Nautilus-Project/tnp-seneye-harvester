@@ -477,6 +477,44 @@ class Store:
                 written += 1
         return written
 
+    def replace_nutrients(self, records: Iterable[dict[str, Any]]) -> int:
+        """Make the in-situ table match the workbook exactly.
+
+        An upsert keyed on date + sump cannot remove a row whose date was
+        wrong: once the date is corrected in the workbook, the corrected row
+        is added and the wrongly dated one stays behind, still plotted on the
+        dashboard. This happened in Dec 2026, when 10/11/26 and 04/12/26 were
+        stored as 11 October and 12 April. The workbook is the record of
+        truth for these samples, so a complete read of it replaces the table.
+
+        The delete and the inserts run in one transaction, so a failure part
+        way through leaves the previous contents intact. An empty list is
+        refused rather than treated as "delete everything".
+        """
+        records = list(records)
+        if not records:
+            return 0
+        columns = (
+            ("sample_date", "sump_code", "sample_time")
+            + tuple(NUTRIENT_FIELDS)
+            + ("observer", "notes")
+        )
+        cols = ", ".join(columns)
+        marks = ", ".join("?" for _ in columns)
+        # The workbook can legitimately hold the same date + sump twice (a
+        # repeated reading); the last one wins, as it does with the upsert.
+        latest: dict[tuple, dict[str, Any]] = {}
+        for record in records:
+            latest[(record["sample_date"], record["sump_code"])] = record
+        with self.cursor() as cur:
+            cur.execute("DELETE FROM nutrients")
+            for record in latest.values():
+                cur.execute(
+                    self.sql(f"INSERT INTO nutrients ({cols}) VALUES ({marks})"),
+                    tuple(record.get(c) for c in columns),
+                )
+        return len(latest)
+
 
     def insert_plug_states(self, rows: Iterable[dict[str, Any]]) -> int:
         """Append a row per socket only when its state has actually changed.
