@@ -230,6 +230,12 @@ td.st-offline{background:var(--off-bg);color:var(--muted)}
 .air-chip.out b{color:var(--warning)}
 .air-chip.off b{color:var(--muted)}
 .air-chip .when{font-size:12px;color:var(--muted)}
+/* Window advice: inside against outside, on grams of water per cubic metre. */
+.air-chip.win-open{border-color:var(--good-edge);background:var(--good-bg)}
+.air-chip.win-open b{color:var(--good)}
+.air-chip.win-close{border-color:var(--warn-edge);background:var(--warn-bg)}
+.air-chip.win-close b{color:var(--warning)}
+.air-chip.win-either b{color:var(--ink-2)}
 td.plug{font-variant-numeric:tabular-nums}
 td.plug .ov-cell{gap:7px}
 td.plug .since{font-size:12px;color:var(--muted);font-weight:400}
@@ -1336,6 +1342,83 @@ footer.notes code{font-variant-numeric:tabular-nums;font-size:11.5px;background:
         shown++;
       }
     });
+
+    // Open or close the window. Worked out by the harvester from how much
+    // water the air holds inside against outside, in g/m3, never relative
+    // humidity: cold air outside can read a higher percentage and still be
+    // the drier of the two. Advice older than `stale_after` is not shown as
+    // advice, because a harvest that has stopped would otherwise leave "open
+    // the window" on screen through a wet night.
+    var win = state.data.window || {};
+    if (win.enabled) {
+      var wAge = today() - (win.generated_at || 0);
+      var wStale = wAge > (win.stale_after || 10800);
+      var action = wStale ? "unknown" : win.action;
+      var wc = document.createElement("div");
+      wc.className = "air-chip" + (action === "open" ? " win-open"
+        : action === "close" ? " win-close" : action === "either" ? " win-either" : " off");
+      var wk = document.createElement("span");
+      wk.className = "k"; wk.textContent = "Window";
+      wc.appendChild(wk);
+      var wb = document.createElement("b");
+      wb.textContent = action === "open" ? "Open it" : action === "close" ? "Close it"
+        : action === "either" ? "Either way" : "No advice";
+      wc.appendChild(wb);
+      var ww = document.createElement("span");
+      ww.className = "when";
+      var ins = win.inside || {}, outs = win.outside || {};
+      if (!wStale && ins.absolute_humidity != null && outs.absolute_humidity != null) {
+        ww.textContent = "inside " + fmt(ins.absolute_humidity, 1) + " · outside " +
+          fmt(outs.absolute_humidity, 1) + " g/m³";
+      } else {
+        ww.textContent = wStale ? "advice out of date" : "missing a reading";
+      }
+      wc.appendChild(ww);
+      var srcName = outs.source === "metar" ? "Gibraltar airport weather report"
+        : outs.source === "model" ? "Open-Meteo weather model" : null;
+      wc.title = (wStale
+          ? "The last advice was worked out at " + fmtTime(win.generated_at, true) +
+            ", too long ago to go by. Check the harvest is still running."
+          : (win.reasons || []).join(" ")) +
+        (ins.absolute_humidity != null
+          ? " Inside: " + fmt(ins.air_temperature, 1) + " °C, " + fmt(ins.humidity, 0) +
+            "%, " + fmt(ins.absolute_humidity, 1) + " g/m³ of water, dew point " +
+            fmt(ins.dew_point, 1) + " °C." : "") +
+        (outs.absolute_humidity != null
+          ? " Outside: " + fmt(outs.air_temperature, 1) + " °C, " + fmt(outs.humidity, 0) +
+            "%, " + fmt(outs.absolute_humidity, 1) + " g/m³ of water" +
+            (srcName ? ", from the " + srcName + " at " + fmtTime(outs.t, true) : "") + "." : "") +
+        (win.coldest_sump != null ? " Coldest sump " + fmt(win.coldest_sump, 1) + " °C." : "") +
+        " The comparison is grams of water per cubic metre, not the humidity percentage," +
+        " because colder air outside can show a higher percentage while holding less water." +
+        " This is advice only: nothing on this page opens or closes anything.";
+      box.appendChild(wc);
+      shown++;
+
+      if (!wStale && win.outside && win.outside.air_temperature != null) {
+        var oc = document.createElement("div");
+        oc.className = "air-chip";
+        var ok = document.createElement("span");
+        ok.className = "k"; ok.textContent = "Outside air";
+        oc.appendChild(ok);
+        var ob = document.createElement("b");
+        ob.textContent = fmt(outs.air_temperature, outs.source === "metar" ? 0 : 1) + " °C · " +
+          fmt(outs.humidity, 0) + " %";
+        oc.appendChild(ob);
+        var ow = document.createElement("span");
+        ow.className = "when";
+        ow.textContent = (outs.source === "metar" ? "airport " : "model ") + fmtTime(outs.t);
+        oc.appendChild(ow);
+        oc.title = "Air outside, from the " + srcName + " at " + fmtTime(outs.t, true) + "." +
+          (outs.source === "metar"
+            ? " The airport reports whole degrees and does not report overnight; the page" +
+              " switches to the weather model when the airport report is more than 90 minutes old."
+            : " A model estimate for the North Mole, used when the airport has no recent report.") +
+          (outs.wet === 1 ? " Rain is falling." : "");
+        box.appendChild(oc);
+        shown++;
+      }
+    }
 
     // Tuya's cloud access runs on a subscription. When it lapses their API
     // stops answering and the chiller column freezes exactly as it stands,

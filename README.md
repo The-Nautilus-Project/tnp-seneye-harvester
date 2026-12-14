@@ -573,6 +573,58 @@ change in a stable room. Occasional gaps of many hours mixed with short ones
 usually mean it dropped off the network rather than that the air stopped
 moving.
 
+## Open or close the window
+
+The nursery gets damp because the tanks evaporate into a closed portacabin,
+mostly overnight, and the water condenses on anything colder than the air's
+dew point. Opening the window helps only when the air outside holds less
+water than the air inside. The **Window** chip beside the air readings says
+which, and the **Outside air** chip next to it shows what it is comparing
+against.
+
+**It compares grams of water per cubic metre, not relative humidity.** The
+percentage depends on temperature as much as on moisture, so cold air outside
+can read a higher percentage and still be the drier of the two. On the
+morning of 14 December 2026 the airport reported 12 °C at 88% and the nursery
+was 16.4 °C at 80%. By the percentages the window should stay shut. In fact
+the outside air held 9.3 g/m³ against 11.1 g/m³ inside, and opening it was
+the right call.
+
+It gives four answers:
+
+| Chip | When |
+| --- | --- |
+| **Open it** | outside holds at least `open_margin_gm3` (0.5 g/m³) less water than inside |
+| **Close it** | outside holds as much water as inside or more, it is raining, or the coldest sump is below `sump_floor_c` (14 °C) and the outside air is colder still |
+| **Either way** | the difference is smaller than 0.5 g/m³, so the window makes little odds |
+| **No advice** | the air sensor or the outdoor reading is missing, or the advice is more than three hours old |
+
+The gap between the open and close thresholds is deliberate. Without it the
+chip would flip every half hour on a tenth of a gram, and 0.5 g/m³ is more
+than the rounding in the airport's whole-degree readings.
+
+The sump guard is there because an open window on a cold night cools the
+water as well as the air. On 11 December SB34 fell to 13.1 °C that way, with
+the chillers idle because nothing was above their 17 °C trigger.
+
+**Where the outside air comes from.** Every harvest reads two free sources,
+neither of which needs a key:
+
+* the METAR from Gibraltar airport (LXGB), via aviationweather.gov. A real
+  measurement about two kilometres from the North Mole, in whole degrees. The
+  airport does not report overnight.
+* Open-Meteo's current conditions for the North Mole. A model, not an
+  instrument, but available every hour.
+
+The METAR is used while it is less than 90 minutes old, Open-Meteo otherwise,
+and the chip says which (`airport` or `model`). Both are stored in the
+`outdoor` table, one row per source per observation, so any piece of advice
+can be checked afterwards against what it was based on.
+
+Everything is in `config.json > window`. Set `enabled` to `false` to remove
+the chips and stop the requests. Like the chillers, nothing here switches
+anything: it is advice for whoever is in the nursery.
+
 ## The chiller schedule
 
 Nine chillers run off a timetable, and the timetable exists because of a hard
@@ -891,6 +943,7 @@ Mock rows carry `slide_serial` values beginning `MOCK-`; clear them with
 ```
 harvester/    seneye.py (API client) · nutrients.py (sheet + workbook reader)
               plugs.py (Tuya chiller plugs + air sensor, read only)
+              outdoor.py (outside air + open-or-close-the-window advice)
               schedule.py (checks the nursery against the chiller timetable)
               maintenance.py (issues + planned jobs) · store.py (database)
               export.py (JSON) · harvest.py (CLI)

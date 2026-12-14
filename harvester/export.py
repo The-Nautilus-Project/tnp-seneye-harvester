@@ -227,6 +227,8 @@ def build_payload(
         "FROM harvest_runs ORDER BY run_id DESC LIMIT 1"
     )
 
+    ambient = _ambient(store, config, now, window_days, raw_days)
+
     return {
         "generated_at": now,
         "window_days": window_days,
@@ -247,7 +249,8 @@ def build_payload(
         "plugs": _plugs(store, config, now),
         "energy": _energy(store, config, now, window_days),
         "schedule": sched.build(store, config, now),
-        "ambient": _ambient(store, config, now, window_days, raw_days),
+        "ambient": ambient,
+        "window": _window(store, config, now, ambient, latest, raw_days),
         "last_run": last_run[0] if last_run else None,
     }
 
@@ -605,6 +608,95 @@ def _ambient(store, config: dict[str, Any], now: int, window_days: int,
         "daily": _daily_stats(
             [dict(r, device_id=r["device_id"]) for r in rows], keys
         ),
+    }
+
+
+def _window(store, config: dict[str, Any], now: int, ambient: dict[str, Any],
+            latest: dict[str, Any], raw_days: int) -> dict[str, Any]:
+    """Whether to open the nursery window, judged on absolute humidity inside
+    against outside. See harvester/outdoor.py for why it is not relative
+    humidity.
+
+    The advice is worked out at export time and dated. The page shows it only
+    while it is recent, because a harvest that stopped running would otherwise
+    leave "open the window" on screen through a wet night.
+    """
+    from . import outdoor as od
+
+    cfg = od.settings(config)
+    if not cfg.get("enabled"):
+        return {"enabled": False}
+
+    try:
+        rows = store.query(
+            "SELECT * FROM outdoor WHERE reading_time >= ? ORDER BY reading_time",
+            (now - raw_days * DAY,),
+        )
+    except Exception:  # table not created yet on an older database
+        rows = []
+
+    # Inside: the nursery sensor's latest values, if they are not stale.
+    inside = None
+    inside_t = None
+    if ambient.get("enabled"):
+        stale_after = int(ambient.get("stale_after") or 21600)
+        for entry in (ambient.get("latest") or {}).values():
+            if entry.get("online") == 0 or now - int(entry["t"]) > stale_after:
+                continue
+            if inside_t is None or entry["t"] > inside_t:
+                inside, inside_t = entry.get("values"), int(entry["t"])
+
+    # The coldest sump the Seneye probes have reported in the last two hours.
+    # Older readings say nothing about whether the water is cold now.
+    temps = [v["values"].get("temperature") for v in latest.values()
+             if now - int(v["t"]) <= 2 * 3600
+             and v["values"].get("temperature") is not None]
+    coldest = min(temps) if temps else None
+
+    chosen = od.pick_outdoor(rows, cfg, now)
+    advice = od.advise(inside, chosen, coldest, cfg)
+
+    def outdoor_out(r):
+        if not r:
+            return None
+        return {
+            "source": r["source"],
+            "t": int(r["reading_time"]),
+            "air_temperature": _round(r.get("air_temperature")),
+            "humidity": _round(r.get("humidity")),
+            "dew_point": _round(r.get("dew_point")),
+            "wet": r.get("wet"),
+            "detail": r.get("detail"),
+        }
+
+    return {
+        "enabled": True,
+        "generated_at": now,
+        "stale_after": int(float(cfg.get("stale_hours", 3)) * 3600),
+        "action": advice["action"],
+        "reasons": advice["reasons"],
+        "inside": {
+            "t": inside_t,
+            "air_temperature": (inside or {}).get("air_temperature"),
+            "humidity": (inside or {}).get("humidity"),
+            "absolute_humidity": advice.get("inside_ah"),
+            "dew_point": advice.get("inside_dew"),
+        },
+        "outside": dict(outdoor_out(chosen) or {},
+                        absolute_humidity=advice.get("outside_ah")) if chosen else None,
+        "difference": advice.get("difference"),
+        "coldest_sump": _round(coldest),
+        "thresholds": {
+            "open_margin_gm3": cfg["open_margin_gm3"],
+            "close_margin_gm3": cfg["close_margin_gm3"],
+            "sump_floor_c": cfg["sump_floor_c"],
+        },
+        "readings": [
+            [r["source"], int(r["reading_time"]), _round(r.get("air_temperature")),
+             _round(r.get("humidity")), _round(r.get("dew_point"))]
+            for r in rows
+        ],
+        "columns": ["source", "t", "air_temperature", "humidity", "dew_point"],
     }
 
 

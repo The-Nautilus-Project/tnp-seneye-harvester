@@ -57,6 +57,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--skip-nutrients", action="store_true")
     ap.add_argument("--skip-maintenance", action="store_true")
     ap.add_argument("--skip-plugs", action="store_true")
+    ap.add_argument("--skip-outdoor", action="store_true")
     ap.add_argument("--export-only", action="store_true")
     ap.add_argument("--dry-run", action="store_true")
     args = ap.parse_args(argv)
@@ -195,6 +196,24 @@ def main(argv: list[str] | None = None) -> int:
                     )
         except Exception as exc:
             print(f"plugs: could not read the Tuya devices: {exc}", file=sys.stderr)
+
+    # Outdoor air at Gibraltar, for the open-or-close-the-window advice. Read
+    # only on a real harvest: --export-only rebuilds from what is stored, and
+    # a push should not send requests to weather services.
+    if args.skip_outdoor or args.export_only:
+        print("outdoor: skipped")
+    else:
+        try:
+            from harvester.outdoor import load as load_outdoor
+
+            summary = load_outdoor(store, config)
+            if not summary.get("skipped"):
+                print(f"outdoor: {summary['read']} source(s) read, "
+                      f"{summary['inserted']} new observation(s)")
+                for problem in summary.get("problems", []):
+                    print(f"outdoor: {problem}", file=sys.stderr)
+        except Exception as exc:
+            print(f"outdoor: could not read the outside air: {exc}", file=sys.stderr)
 
     # Maintenance issues and planned jobs. Named people appear in this log, so
     # it is written outside the published dashboard folder by default.

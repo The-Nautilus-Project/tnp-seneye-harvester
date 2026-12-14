@@ -2138,5 +2138,134 @@ class _urlopen_returning:
         return False
 
 
+
+# One METAR as aviationweather.gov returns it, from 14 Dec 2026.
+METAR_SAMPLE = [{
+    "icaoId": "LXGB", "obsTime": 1797227400, "temp": 12, "dewp": 10,
+    "rawOb": "METAR LXGB 140550Z 36001KT 9999 FEW013 12/10 Q1027 NOSIG",
+}]
+
+MODEL_SAMPLE = {"current": {"time": 1797228000, "temperature_2m": 13.4,
+                            "relative_humidity_2m": 81, "dew_point_2m": 10.2,
+                            "precipitation": 0.0}}
+
+
+class TestWindowAdvice(unittest.TestCase):
+    """Open the window when the outside air holds less water than the inside."""
+
+    def setUp(self):
+        from harvester import outdoor
+        self.od = outdoor
+        self.cfg = outdoor.settings({})
+        self.now = 1797230000
+
+    def test_absolute_humidity_matches_known_values(self):
+        # 20 degrees at 100% holds about 17.3 g/m3; 17 degrees at 78% about 11.3.
+        self.assertAlmostEqual(self.od.absolute_humidity(20, rh=100), 17.3, delta=0.1)
+        self.assertAlmostEqual(self.od.absolute_humidity(17, rh=78), 11.3, delta=0.1)
+        # From a dew point gives the same answer as from the matching RH.
+        rh = self.od.relative_humidity(12, 10)
+        self.assertAlmostEqual(self.od.absolute_humidity(12, dew_c=10),
+                               self.od.absolute_humidity(12, rh=rh), places=6)
+
+    def test_colder_outside_air_at_a_higher_percentage_can_still_be_drier(self):
+        # The case that makes relative humidity the wrong thing to compare.
+        inside = {"air_temperature": 17.0, "humidity": 78}
+        outside = {"air_temperature": 12.0, "humidity": 85, "dew_point": None, "wet": 0}
+        a = self.od.advise(inside, outside, 16.0, self.cfg)
+        self.assertEqual(a["action"], "open")
+        self.assertGreater(a["inside_ah"], a["outside_ah"])
+
+    def test_wetter_outside_says_close(self):
+        inside = {"air_temperature": 17.0, "humidity": 65}
+        outside = {"air_temperature": 18.0, "humidity": 85, "dew_point": None, "wet": 0}
+        self.assertEqual(self.od.advise(inside, outside, 16.0, self.cfg)["action"], "close")
+
+    def test_a_small_difference_is_either_way_not_a_flip(self):
+        inside = {"air_temperature": 17.0, "humidity": 78}
+        ah_in = self.od.absolute_humidity(17.0, rh=78)
+        # Outside drier by only 0.2 g/m3, inside the dead band.
+        target = ah_in - 0.2
+        rh_out = 100 * target * (273.15 + 17.0) / 216.7 / self.od.vapour_pressure(17.0)
+        outside = {"air_temperature": 17.0, "humidity": rh_out, "dew_point": None, "wet": 0}
+        self.assertEqual(self.od.advise(inside, outside, 16.0, self.cfg)["action"], "either")
+
+    def test_rain_keeps_it_shut_even_when_drier(self):
+        inside = {"air_temperature": 17.0, "humidity": 85}
+        outside = {"air_temperature": 12.0, "humidity": 80, "dew_point": None, "wet": 1}
+        a = self.od.advise(inside, outside, 16.0, self.cfg)
+        self.assertEqual(a["action"], "close")
+        self.assertIn("raining", a["reasons"][0])
+
+    def test_cold_water_and_colder_air_keep_it_shut(self):
+        inside = {"air_temperature": 16.0, "humidity": 80}
+        outside = {"air_temperature": 11.0, "humidity": 70, "dew_point": None, "wet": 0}
+        self.assertEqual(self.od.advise(inside, outside, 13.6, self.cfg)["action"], "close")
+        # Same air, water comfortably warm: open.
+        self.assertEqual(self.od.advise(inside, outside, 15.5, self.cfg)["action"], "open")
+
+    def test_missing_readings_give_no_advice(self):
+        self.assertEqual(self.od.advise(None, {"air_temperature": 10}, None, self.cfg)["action"],
+                         "unknown")
+        self.assertEqual(self.od.advise({"air_temperature": 17, "humidity": 70}, None, None,
+                                        self.cfg)["action"], "unknown")
+
+    def test_parses_the_metar_and_the_model(self):
+        m = self.od.parse_metar(METAR_SAMPLE, self.now)
+        self.assertEqual((m.source, m.air_temperature, m.dew_point, m.wet), ("metar", 12, 10, 0))
+        self.assertAlmostEqual(m.humidity, 87.7, delta=0.3)
+        wet = self.od.parse_metar([dict(METAR_SAMPLE[0], wxString="-RA BR")], self.now)
+        self.assertEqual(wet.wet, 1)
+        self.assertIsNone(self.od.parse_metar([], self.now))
+        f = self.od.parse_model(MODEL_SAMPLE, self.now)
+        self.assertEqual((f.source, f.air_temperature, f.humidity, f.wet), ("model", 13.4, 81, 0))
+
+    def test_metar_is_preferred_while_fresh_then_the_model_takes_over(self):
+        rows = [
+            {"source": "metar", "reading_time": self.now - 1800},
+            {"source": "model", "reading_time": self.now - 600},
+        ]
+        self.assertEqual(self.od.pick_outdoor(rows, self.cfg, self.now)["source"], "metar")
+        # Overnight the airport stops reporting.
+        rows[0]["reading_time"] = self.now - 5 * 3600
+        self.assertEqual(self.od.pick_outdoor(rows, self.cfg, self.now)["source"], "model")
+        rows[1]["reading_time"] = self.now - 5 * 3600
+        self.assertIsNone(self.od.pick_outdoor(rows, self.cfg, self.now))
+
+    def test_one_source_failing_does_not_stop_the_other(self):
+        def getter(url):
+            if "aviationweather" in url:
+                raise self.od.OutdoorError("aviationweather.gov answered HTTP 503")
+            return MODEL_SAMPLE
+        readings, problems = self.od.fetch({}, getter, now=self.now)
+        self.assertEqual([r.source for r in readings], ["model"])
+        self.assertEqual(len(problems), 1)
+
+    def test_stored_once_and_exported_with_the_advice(self):
+        store = Store("sqlite:///:memory:")
+        store.migrate()
+        now = int(time.time())
+        metar = [dict(METAR_SAMPLE[0], obsTime=now - 900)]
+        model = {"current": dict(MODEL_SAMPLE["current"], time=now - 300)}
+        getter = lambda url: metar if "aviationweather" in url else model
+        self.assertEqual(self.od.load(store, {}, getter)["inserted"], 2)
+        self.assertEqual(self.od.load(store, {}, getter)["inserted"], 0)
+
+        store.insert_ambient([{"device_id": "airSensor", "reading_time": now - 600,
+                               "air_temperature": 17.0, "humidity": 80,
+                               "battery": None, "online": 1}])
+        win = build_payload(store, PLUG_CONFIG, 30, 30)["window"]
+        self.assertTrue(win["enabled"])
+        self.assertEqual(win["outside"]["source"], "metar")
+        self.assertEqual(win["action"], "open")
+        self.assertEqual(len(win["readings"]), 2)
+
+    def test_can_be_switched_off(self):
+        store = Store("sqlite:///:memory:")
+        store.migrate()
+        config = dict(PLUG_CONFIG, window={"enabled": False})
+        self.assertEqual(build_payload(store, config, 30, 30)["window"], {"enabled": False})
+        self.assertEqual(self.od.load(store, config, lambda url: [])["skipped"], 1)
+
 if __name__ == "__main__":
     unittest.main()

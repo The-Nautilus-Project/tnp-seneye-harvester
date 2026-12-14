@@ -317,6 +317,19 @@
       }
     }
   },
+  "window": {
+    "_comment": "Advice on whether to open the nursery window, shown on the dashboard beside the air readings. It compares how much water the air holds inside and outside, in grams per cubic metre, not relative humidity, because cold air outside can show a higher percentage while holding less water. Outside air comes from the Gibraltar airport METAR (station LXGB, real measurements, whole degrees, no reports overnight) when it is fresher than 'metar_max_age_minutes', and from Open-Meteo's model for the coordinates below otherwise. 'open_margin_gm3' is how much drier the outside must be before the page says open; 'close_margin_gm3' is the point at which it says close. Between the two it says the window makes little difference, so the advice does not flip every half hour. 'sump_floor_c' keeps the window shut when the coldest sump is below it and the outside air is colder still. Nothing here opens or closes anything.",
+    "enabled": true,
+    "latitude": 36.1408,
+    "longitude": -5.3536,
+    "metar_station": "LXGB",
+    "metar_max_age_minutes": 90,
+    "model_max_age_minutes": 120,
+    "open_margin_gm3": 0.5,
+    "close_margin_gm3": 0.0,
+    "sump_floor_c": 14.0,
+    "stale_hours": 3
+  },
   "schedule": {
     "_comment": "The nursery chiller schedule, as designed in Chiller_schedule_2026. The dashboard does not run it: the plugs do, through Smart Life. What this block is for is checking that what the plugs actually did matches what was planned. Times are local to 'timezone' and a block whose 'to' is earlier than its 'from' runs over midnight. 'limits' is the cabinet constraint that the whole timetable exists to respect, one chiller running by day and three overnight, because each running DC2200 rejects about 2.95 kW into the enclosure. Editing a block here changes only what the dashboard expects to see, never what the plugs do, so a change made in Smart Life has to be made here too or the page will report a fault that is not one.",
     "enabled": true,

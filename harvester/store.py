@@ -268,6 +268,29 @@ class Store:
                 "CREATE INDEX IF NOT EXISTS idx_ambient_time ON ambient (reading_time)"
             )
 
+            # Air outside the nursery, for the open-or-close-the-window advice.
+            # One row per source per observation: the airport METAR and the
+            # Open-Meteo model are kept apart, so the record shows which one
+            # each piece of advice was based on.
+            cur.execute(
+                f"""
+                CREATE TABLE IF NOT EXISTS outdoor (
+                    source {text} NOT NULL,
+                    reading_time INTEGER NOT NULL,
+                    fetched_at INTEGER,
+                    air_temperature {numeric},
+                    humidity {numeric},
+                    dew_point {numeric},
+                    wet INTEGER,
+                    detail {text},
+                    PRIMARY KEY (source, reading_time)
+                )
+                """
+            )
+            cur.execute(
+                "CREATE INDEX IF NOT EXISTS idx_outdoor_time ON outdoor (reading_time)"
+            )
+
             # The meter readings need a row per poll, which is why they cannot
             # live in plug_states: that table is a transition log and each
             # update overwrites the last power figure. Energy is the integral
@@ -660,6 +683,33 @@ class Store:
                     continue
                 cur.execute(
                     self.sql(f"INSERT INTO ambient ({cols}) VALUES ({marks})"),
+                    tuple(row.get(c) for c in columns),
+                )
+                inserted += 1
+        return inserted
+
+    def insert_outdoor(self, rows: Iterable[dict[str, Any]]) -> int:
+        """Store outdoor readings, once each. The METAR is hourly and the
+        model updates every fifteen minutes, so most harvests see an
+        observation they already have."""
+        rows = list(rows)
+        if not rows:
+            return 0
+        columns = ("source", "reading_time", "fetched_at", "air_temperature",
+                   "humidity", "dew_point", "wet", "detail")
+        cols = ", ".join(columns)
+        marks = ", ".join("?" for _ in columns)
+        inserted = 0
+        with self.cursor() as cur:
+            for row in rows:
+                cur.execute(
+                    self.sql("SELECT 1 FROM outdoor WHERE source = ? AND reading_time = ?"),
+                    (row["source"], int(row["reading_time"])),
+                )
+                if cur.fetchone() is not None:
+                    continue
+                cur.execute(
+                    self.sql(f"INSERT INTO outdoor ({cols}) VALUES ({marks})"),
                     tuple(row.get(c) for c in columns),
                 )
                 inserted += 1
