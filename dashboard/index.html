@@ -236,6 +236,14 @@ td.st-offline{background:var(--off-bg);color:var(--muted)}
 .air-chip.win-close{border-color:var(--warn-edge);background:var(--warn-bg)}
 .air-chip.win-close b{color:var(--warning)}
 .air-chip.win-either b{color:var(--ink-2)}
+/* Dew point, coloured by how far it sits below the coldest sump. */
+.air-chip.dp-ok{border-color:var(--good-edge);background:var(--good-bg)}
+.air-chip.dp-ok b{color:var(--good)}
+.air-chip.dp-near{border-color:var(--warn-edge);background:var(--warn-bg)}
+.air-chip.dp-near b{color:var(--warning)}
+.air-chip.dp-wet{border-color:var(--crit-edge);background:var(--crit-bg)}
+.air-chip.dp-wet b{color:var(--critical)}
+.air-chip .sub{font-size:13px;color:var(--muted);font-weight:500}
 td.plug{font-variant-numeric:tabular-nums}
 td.plug .ov-cell{gap:7px}
 td.plug .since{font-size:12px;color:var(--muted);font-weight:400}
@@ -1256,6 +1264,32 @@ footer.notes code{font-variant-numeric:tabular-nums;font-size:11.5px;background:
 
   // ---- nursery air -----------------------------------------------------
 
+  // Water in the air, in grams per cubic metre, and the dew point, from air
+  // temperature and relative humidity. Same Magnus coefficients as
+  // harvester/outdoor.py, so the page and the window advice agree.
+  function satVap(t) { return 6.1094 * Math.exp(17.625 * t / (t + 243.04)); }
+  function absHum(t, rh) { return 216.7 * satVap(t) * rh / 100 / (273.15 + t); }
+  function dewPoint(t, rh) {
+    var g = Math.log(rh / 100) + 17.625 * t / (243.04 + t);
+    return 243.04 * g / (17.625 - g);
+  }
+  // The coldest sump the probes reported in the last two hours: the coldest
+  // surface in the nursery that the page can see.
+  function coldestSump() {
+    var best = null, now = today();
+    Object.keys(state.data.latest || {}).forEach(function (id) {
+      var l = state.data.latest[id];
+      var v = l && l.values ? l.values.temperature : null;
+      if (v === null || v === undefined || now - l.t > 7200) return;
+      if (best === null || v < best.v) best = { v: v, id: id };
+    });
+    if (best) {
+      var dev = (state.data.devices || []).filter(function (d) { return String(d.device_id) === String(best.id); })[0];
+      best.name = dev ? (dev.sump || "") : "";
+    }
+    return best;
+  }
+
   function renderAir() {
     var box = el("ov-air");
     box.textContent = "";
@@ -1273,7 +1307,10 @@ footer.notes code{font-variant-numeric:tabular-nums;font-size:11.5px;background:
       amb.parameters.forEach(function (def) {
         var v = latest.values[def.key];
         if (v === null || v === undefined) return;
-        var out = def.band && (v < def.band[0] || v > def.band[1]);
+        // Humidity is no longer coloured against its percentage band: the
+        // dew point chip judges dampness against the sumps, which is the
+        // question the band was standing in for.
+        var out = def.key !== "humidity" && def.band && (v < def.band[0] || v > def.band[1]);
         // Not the plugs' threshold. A plug answers every poll, so silence
         // means trouble. This sensor reports only when a value moves, so a
         // steady room legitimately produces nothing for hours. Whether the
@@ -1294,6 +1331,18 @@ footer.notes code{font-variant-numeric:tabular-nums;font-size:11.5px;background:
         chip.appendChild(k);
         var b = document.createElement("b");
         b.textContent = fmt(v, def.precision) + (def.unit ? " " + def.unit : "");
+        // Humidity leads with grams of water per cubic metre, the figure the
+        // window advice works on, with the sensor's own percentage beside it.
+        var tAir = latest.values.air_temperature;
+        var asWater = def.key === "humidity" && tAir !== null && tAir !== undefined;
+        if (asWater) {
+          k.textContent = "Water in the air";
+          b.textContent = fmt(absHum(tAir, v), 1) + " g/m³ ";
+          var rhs = document.createElement("span");
+          rhs.className = "sub";
+          rhs.textContent = "(" + fmt(v, 0) + " %)";
+          b.appendChild(rhs);
+        }
         chip.appendChild(b);
         var when = document.createElement("span");
         when.className = "when";
@@ -1304,7 +1353,13 @@ footer.notes code{font-variant-numeric:tabular-nums;font-size:11.5px;background:
           : quiet > 3600 ? "unchanged since " + fmtTime(latest.reported || latest.t)
           : fmtTime(latest.t);
         chip.appendChild(when);
-        chip.title = (dev.label || "Nursery air") +
+        chip.title = (asWater
+            ? "The air holds " + fmt(absHum(tAir, v), 1) + " g of water per cubic metre. " +
+              "That is worked out from the sensor's relative humidity (" + fmt(v, 0) +
+              " %) and the air temperature (" + fmt(tAir, 1) + " °C). Grams per cubic metre " +
+              "can be compared with the outside air directly; percentages cannot, because " +
+              "warm air holds more water than cold air at the same percentage. " : "") +
+          (dev.label || "Nursery air") +
           (dev.location ? ", " + dev.location : "") + ": " + def.label + " " +
           fmt(v, def.precision) + (def.unit ? " " + def.unit : "") +
           " read at " + fmtTime(latest.t, true) +
@@ -1328,6 +1383,44 @@ footer.notes code{font-variant-numeric:tabular-nums;font-size:11.5px;background:
         box.appendChild(chip);
         shown++;
       });
+      // Dew point, coloured by its gap to the coldest sump. Anything colder
+      // than the dew point gets wet, so the gap is what matters, not the
+      // dew point alone. Green 3 °C or more below; amber 1 to 3; red within
+      // 1 °C or above. Pipework while a chiller runs, and perhaps the floor,
+      // are colder than any sump and are not measured, so amber can already
+      // mean wet spots.
+      var lt = latest.values.air_temperature, lh = latest.values.humidity;
+      var dAge = today() - latest.t;
+      if (lt !== null && lt !== undefined && lh && latest.online !== 0 &&
+          dAge <= (amb.stale_after || 21600)) {
+        var dp = dewPoint(lt, lh);
+        var cs = coldestSump();
+        var gap = cs ? cs.v - dp : null;
+        var dc = document.createElement("div");
+        dc.className = "air-chip" + (gap === null ? "" : gap >= 3 ? " dp-ok" : gap >= 1 ? " dp-near" : " dp-wet");
+        var dk = document.createElement("span");
+        dk.className = "k"; dk.textContent = "Dew point";
+        dc.appendChild(dk);
+        var db = document.createElement("b");
+        db.textContent = fmt(dp, 1) + " °C";
+        dc.appendChild(db);
+        var dw = document.createElement("span");
+        dw.className = "when";
+        dw.textContent = gap === null ? "no sump reading"
+          : gap >= 0 ? fmt(gap, 1) + " °C below coldest sump"
+          : fmt(-gap, 1) + " °C above coldest sump";
+        dc.appendChild(dw);
+        dc.title = "Surfaces colder than " + fmt(dp, 1) + " °C will collect condensation. " +
+          (cs ? "The coldest sump is " + (cs.name ? cs.name + " at " : "") + fmt(cs.v, 1) + " °C, " +
+            (gap >= 3 ? "comfortably warmer, so sump and tank walls should stay dry."
+             : gap >= 1 ? "only a little warmer. Sumps should be dry, but colder spots such as chilled pipework or the floor may be wet."
+             : "at or below the dew point, so sump and tank walls will be condensing.")
+            : "No sump has reported in the last two hours to compare against.") +
+          " Green: 3 °C or more below the coldest sump. Amber: 1 to 3 °C. Red: within 1 °C or above." +
+          " Lower it by drying the air (dehumidify, or the window when the Window chip says open).";
+        box.appendChild(dc);
+        shown++;
+      }
       if (latest.battery !== null && latest.battery !== undefined && latest.battery <= 20) {
         var bat = document.createElement("div");
         bat.className = "air-chip out";
@@ -1402,8 +1495,12 @@ footer.notes code{font-variant-numeric:tabular-nums;font-size:11.5px;background:
         ok.className = "k"; ok.textContent = "Outside air";
         oc.appendChild(ok);
         var ob = document.createElement("b");
-        ob.textContent = fmt(outs.air_temperature, outs.source === "metar" ? 0 : 1) + " °C · " +
-          fmt(outs.humidity, 0) + " %";
+        ob.textContent = fmt(outs.absolute_humidity, 1) + " g/m³ ";
+        var obs = document.createElement("span");
+        obs.className = "sub";
+        obs.textContent = "(" + fmt(outs.air_temperature, outs.source === "metar" ? 0 : 1) +
+          " °C, " + fmt(outs.humidity, 0) + " %)";
+        ob.appendChild(obs);
         oc.appendChild(ob);
         var ow = document.createElement("span");
         ow.className = "when";

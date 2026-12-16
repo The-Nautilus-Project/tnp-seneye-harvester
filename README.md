@@ -621,6 +621,18 @@ and the chip says which (`airport` or `model`). Both are stored in the
 `outdoor` table, one row per source per observation, so any piece of advice
 can be checked afterwards against what it was based on.
 
+**Water in the air and the dew point.** The nursery's humidity chip leads
+with grams of water per cubic metre, with the sensor's own percentage in
+brackets, and the Outside air chip does the same, so the two can be compared
+at a glance. A **Dew point** chip sits beside them, coloured by how far the
+dew point is below the coldest sump reported in the last two hours: green at
+3 °C or more, amber at 1 to 3 °C, red within 1 °C or above. Anything colder
+than the dew point collects condensation, so the gap matters more than the
+dew point itself. Chilled pipework while a chiller runs, and possibly the
+floor, are colder than any sump and are not measured, so amber can already
+mean wet spots. The old 30 to 80% humidity band no longer colours the chip;
+the dew point light replaces it.
+
 Everything is in `config.json > window`. Set `enabled` to `false` to remove
 the chips and stop the requests. Like the chillers, nothing here switches
 anything: it is advice for whoever is in the nursery.
