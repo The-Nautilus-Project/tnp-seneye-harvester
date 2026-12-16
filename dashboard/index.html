@@ -3967,9 +3967,7 @@ footer.notes code{font-variant-numeric:tabular-nums;font-size:11.5px;background:
       : daily ? "mean water temperature, all sumps (daily)"
               : "mean water temperature, all sumps (hourly)");
     if (outside.length) item("var(--band-line)", "outside air dew point", true);
-    if (dew) item("var(--crit-bg)", daily
-      ? "dew point came within 1 °C of the coldest sump that day"
-      : "within 1 °C of the coldest sump: walls sweating");
+    if (dew && !daily) item("var(--crit-bg)", "within 1 °C of the coldest sump: walls sweating");
     if (def.band) item("var(--band-line)", "expected range", true);
     box.appendChild(legend);
 
@@ -4046,22 +4044,44 @@ footer.notes code{font-variant-numeric:tabular-nums;font-size:11.5px;background:
       node.appendChild(svg("path", { d: d, fill: "none", stroke: colour, "stroke-width": width,
         "stroke-linejoin": "round", "vector-effect": "non-scaling-stroke" }));
     }
-    // Red wash wherever the dew point sat within 1 °C of the coldest sump,
-    // merged into runs so a damp night reads as one block. Drawn before the
-    // bands and lines so they sit on top of it.
+    // Red wash wherever the dew point sat within 1 °C of the coldest sump.
+    // Raw view: one block per spell, merged so a damp night reads as one.
+    // Daily view: each day shaded by how many hours that happened, deeper
+    // for more, counted hour by hour from the raw readings so the dew point
+    // and the coldest sump are compared at the same moment. Days older than
+    // the raw readings fall back to the day's highest dew point against the
+    // coldest sump's average, and are only ever drawn pale.
+    var sweatHours = {};
     if (dew && water.length) {
-      // Daily: the day's highest dew point, so a damp night is not hidden
-      // inside a drier day's average.
+      if (daily) {
+        var hourlyCold = waterSeries(false, true), coldByHour = {};
+        hourlyCold.forEach(function (p) { coldByHour[Math.floor(p.t / 3600)] = p.v; });
+        var dpByHour = {};
+        airRaw("dew_point").forEach(function (p) {
+          var h = Math.floor(p.t / 3600);
+          if (dpByHour[h] === undefined || p.v > dpByHour[h]) dpByHour[h] = p.v;
+        });
+        Object.keys(dpByHour).forEach(function (h) {
+          h = Number(h);
+          var c = coldByHour[h] !== undefined ? coldByHour[h]
+                : coldByHour[h - 1] !== undefined ? coldByHour[h - 1] : coldByHour[h + 1];
+          if (c === undefined) return;
+          var day = Math.floor(h * 3600 / DAY) * DAY + DAY / 2;
+          var e = sweatHours[day] = sweatHours[day] || { wet: 0, of: 0 };
+          e.of++;
+          if (c - dpByHour[h] < 1) e.wet++;
+        });
+      }
       var key0 = daily ? "max" : "v", tol = daily ? DAY : 3600;
       var maxGap = daily ? DAY : 3 * 3600;
       var runs = [], run = null;
       series.forEach(function (p, i) {
+        if (daily) return;   // the daily view uses the strip below the chart
         var wv = nearestPoint(water, p.t);
         var wet = wv && Math.abs(wv.t - p.t) <= tol && wv.v - p[key0] < 1;
         var prev = series[i - 1], next = series[i + 1];
         var lo2 = p.t - Math.min(prev ? p.t - prev.t : maxGap, maxGap) / 2;
         var hi2 = p.t + Math.min(next ? next.t - p.t : maxGap, maxGap) / 2;
-        if (daily) { lo2 = p.t - DAY / 2; hi2 = p.t + DAY / 2; }
         if (wet) {
           if (run && lo2 - run.b <= 1) run.b = hi2;
           else { run = { a: lo2, b: hi2 }; runs.push(run); }
@@ -4070,7 +4090,8 @@ footer.notes code{font-variant-numeric:tabular-nums;font-size:11.5px;background:
       runs.forEach(function (r) {
         var xa = x(Math.max(t0, r.a)), xb = x(Math.min(t1, r.b));
         node.appendChild(svg("rect", { x: xa, y: m.top, width: Math.max(1, xb - xa),
-          height: H - m.top - m.bottom, fill: "var(--crit-bg)" }));
+          height: H - m.top - m.bottom,
+          fill: "var(--crit-bg)" }));
       });
     }
     if (daily) {
@@ -4084,6 +4105,40 @@ footer.notes code{font-variant-numeric:tabular-nums;font-size:11.5px;background:
         "stroke-dasharray": "5 4", "vector-effect": "non-scaling-stroke" }));
     }
     line(series, daily ? "mean" : "v", "var(--series)", 2);
+
+    // Daily view: a strip under the chart counting the hours each day the
+    // dew point was within 1 °C of the coldest sump, on the same dates.
+    if (dew && daily && Object.keys(sweatHours).length) {
+      var SH = 96, sm = { top: 22, bottom: 6 };
+      var strip = svg("svg", { "class": "chart", role: "img",
+        "aria-label": "Hours a day the walls were sweating", viewBox: "0 0 " + W + " " + SH,
+        preserveAspectRatio: "none" });
+      strip.style.height = "96px";
+      var ys = function (h) { return SH - sm.bottom - h / 24 * (SH - sm.top - sm.bottom); };
+      [0, 12, 24].forEach(function (h) {
+        strip.appendChild(svg("line", { x1: m.left, x2: W - m.right, y1: ys(h), y2: ys(h), stroke: "var(--grid)" }));
+        var lab = svg("text", { x: m.left - 8, y: ys(h) + 4, "text-anchor": "end", "font-size": "11", fill: "var(--muted)" });
+        lab.textContent = h + " h"; strip.appendChild(lab);
+      });
+      var cap = svg("text", { x: m.left, y: 12, "font-size": "12", fill: "var(--ink)" });
+      cap.textContent = "Hours a day the dew point was within 1 °C of the coldest sump (walls sweating)";
+      strip.appendChild(cap);
+      var bw = Math.max(2, (x(t0 + DAY) - x(t0)) * 0.7);
+      series.forEach(function (p) {
+        var e = sweatHours[p.t];
+        if (!e || e.of < 6) return;
+        var h = e.wet;
+        var col = h >= 12 ? "var(--critical)" : h >= 4 ? "var(--warning)" : "var(--good)";
+        var bx = Math.max(m.left + 2, x(p.t) - bw / 2);
+        var bwid = Math.min(bw, W - m.right - bx);
+        var bar = svg("rect", { x: bx, y: ys(h), width: bwid,
+          height: Math.max(1, ys(0) - ys(h)), fill: col });
+        var tt = svg("title", {}); tt.textContent = fmtDate(p.t) + ": " + h + " of " + e.of + " hours";
+        bar.appendChild(tt);
+        strip.appendChild(bar);
+      });
+      chartBox.appendChild(strip);
+    }
 
     // hover: nearest point in time, with the water value at that moment
     var guide = svg("line", { y1: m.top, y2: H - m.bottom, stroke: "var(--muted)", "stroke-dasharray": "2 3",
@@ -4117,6 +4172,8 @@ footer.notes code{font-variant-numeric:tabular-nums;font-size:11.5px;background:
         tip.appendChild(row("±1 SD", fmt(p.sd, def.precision)));
         tip.appendChild(row("range", fmt(p.min, def.precision) + "–" + fmt(p.max, def.precision)));
         tip.appendChild(row("n", String(p.n)));
+        if (dew && sweatHours[p.t] && sweatHours[p.t].of >= 6)
+          tip.appendChild(row("walls sweating", sweatHours[p.t].wet + " of " + sweatHours[p.t].of + " h"));
       } else {
         tip.appendChild(row(def.label, fmt(p.v, def.precision) + u));
       }
