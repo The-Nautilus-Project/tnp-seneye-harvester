@@ -1418,6 +1418,20 @@ footer.notes code{font-variant-numeric:tabular-nums;font-size:11.5px;background:
             : "No sump has reported in the last two hours to compare against.") +
           " Green: 3 °C or more below the coldest sump. Amber: 1 to 3 °C. Red: within 1 °C or above." +
           " Lower it by drying the air (dehumidify, or the window when the Window chip says open).";
+        // Like the other air tiles, it opens the air view, but lands on the
+        // dew point chart itself rather than the top of the view.
+        dc.style.cursor = "pointer";
+        dc.tabIndex = 0;
+        dc.setAttribute("role", "button");
+        dc.title += " Click for the dew point chart.";
+        dc.addEventListener("click", function () {
+          state.view = "air"; renderAll();
+          var target = el("air-dew") || el("views");
+          target.scrollIntoView({ behavior: "smooth" });
+        });
+        dc.addEventListener("keydown", function (e) {
+          if (e.key === "Enter" || e.key === " ") { e.preventDefault(); dc.click(); }
+        });
         box.appendChild(dc);
         shown++;
       }
@@ -3908,6 +3922,7 @@ footer.notes code{font-variant-numeric:tabular-nums;font-size:11.5px;background:
 
     var box = document.createElement("section");
     box.className = "detail";
+    if (dew) box.id = "air-dew";
     var head = document.createElement("div");
     head.className = "detail-head";
     var h2 = document.createElement("h2");
