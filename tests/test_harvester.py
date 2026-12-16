@@ -2260,6 +2260,20 @@ class TestWindowAdvice(unittest.TestCase):
         self.assertEqual(win["action"], "open")
         self.assertEqual(len(win["readings"]), 2)
 
+    def test_dew_point_is_exported_as_a_derived_column(self):
+        store = Store("sqlite:///:memory:")
+        store.migrate()
+        now = int(time.time())
+        store.insert_ambient([{"device_id": "airSensor", "reading_time": now - 600,
+                               "air_temperature": 16.9, "humidity": 79,
+                               "battery": None, "online": 1}])
+        amb = build_payload(store, PLUG_CONFIG, 30, 30)["ambient"]
+        self.assertEqual([d["key"] for d in amb["derived"]], ["dew_point"])
+        self.assertNotIn("dew_point", [p["key"] for p in amb["parameters"]])
+        i = amb["columns"].index("dew_point")
+        self.assertAlmostEqual(amb["readings"][-1][i], 13.2, delta=0.1)
+        self.assertIn("dew_point", amb["daily"][-1])
+
     def test_can_be_switched_off(self):
         store = Store("sqlite:///:memory:")
         store.migrate()
