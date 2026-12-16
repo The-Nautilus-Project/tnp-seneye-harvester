@@ -4053,7 +4053,12 @@ footer.notes code{font-variant-numeric:tabular-nums;font-size:11.5px;background:
     // coldest sump's average, and are only ever drawn pale.
     var sweatHours = {};
     if (dew && water.length) {
-      if (daily) {
+      // Counted by the harvester from the whole record when it can be;
+      // otherwise counted here from the thirty days of raw readings.
+      var exported = (airData() || {}).sweat_hours || [];
+      if (daily && exported.length) {
+        exported.forEach(function (r) { sweatHours[r[0] + DAY / 2] = { wet: r[1], of: r[2] }; });
+      } else if (daily) {
         var hourlyCold = waterSeries(false, true), coldByHour = {};
         hourlyCold.forEach(function (p) { coldByHour[Math.floor(p.t / 3600)] = p.v; });
         var dpByHour = {};

@@ -624,7 +624,59 @@ def _ambient(store, config: dict[str, Any], now: int, window_days: int,
         "daily": _daily_stats(
             [dict(r, device_id=r["device_id"]) for r in rows], keys + derived_keys
         ),
+        "sweat_hours": _sweat_hours(store, rows) if derived_keys else [],
     }
+
+
+def _sweat_hours(store, rows: list[dict[str, Any]]) -> list[list[int]]:
+    """Hours each day that the dew point sat within 1 °C of the coldest sump.
+
+    Worked out here, from the whole record, because the page only carries
+    thirty days of individual readings and the count needs the air and the
+    water at the same hour. For each UTC hour: the highest dew point the air
+    sensor reported, against the lowest temperature any sump reported in that
+    hour, or the hour either side when a sump missed it. Returned as
+    [day start, hours within 1 °C, hours compared].
+    """
+    dew_by_hour: dict[int, float] = {}
+    for r in rows:
+        dp = r.get("dew_point")
+        if dp is None:
+            continue
+        h = int(r["reading_time"]) // 3600
+        if h not in dew_by_hour or dp > dew_by_hour[h]:
+            dew_by_hour[h] = float(dp)
+    if not dew_by_hour:
+        return []
+    start = min(dew_by_hour) * 3600 - 3600
+    try:
+        water = store.query(
+            "SELECT reading_time, temperature FROM readings "
+            "WHERE reading_time >= ? AND temperature IS NOT NULL",
+            (start,),
+        )
+    except Exception:
+        return []
+    cold_by_hour: dict[int, float] = {}
+    for w in water:
+        h = int(w["reading_time"]) // 3600
+        v = float(w["temperature"])
+        if h not in cold_by_hour or v < cold_by_hour[h]:
+            cold_by_hour[h] = v
+
+    days: dict[int, list[int]] = {}
+    for h, dp in dew_by_hour.items():
+        cold = cold_by_hour.get(h)
+        if cold is None:
+            cold = cold_by_hour.get(h - 1, cold_by_hour.get(h + 1))
+        if cold is None:
+            continue
+        day = (h * 3600) // DAY * DAY
+        entry = days.setdefault(day, [0, 0])
+        entry[1] += 1
+        if cold - dp < 1:
+            entry[0] += 1
+    return [[day, wet, of] for day, (wet, of) in sorted(days.items())]
 
 
 def _window(store, config: dict[str, Any], now: int, ambient: dict[str, Any],
