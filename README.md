@@ -633,6 +633,14 @@ floor, are colder than any sump and are not measured, so amber can already
 mean wet spots. The old 30 to 80% humidity band no longer colours the chip;
 the dew point light replaces it.
 
+**Dew point chart.** The air view has a third chart under temperature and
+humidity: the dew point against the coldest sump, with the outside air's dew
+point dashed where there is one, and a red wash wherever the dew point came
+within 1 °C of the coldest sump (in the daily view, at any point that day).
+The dew point is worked out at export time from each air reading and carried
+in `ambient.readings`, the daily statistics and the CSV downloads, listed
+under `ambient.derived` because the sensor does not measure it.
+
 Everything is in `config.json > window`. Set `enabled` to `false` to remove
 the chips and stop the requests. Like the chillers, nothing here switches
 anything: it is advice for whoever is in the nursery.

@@ -3811,9 +3811,11 @@ footer.notes code{font-variant-numeric:tabular-nums;font-size:11.5px;background:
     return out.sort(function (x, y) { return x.t - y.t; });
   }
 
-  // Mean water temperature across every sump, as daily means or hourly bins,
-  // so it lines up with whichever air series is on screen.
-  function waterSeries(daily) {
+  // Water temperature across every sump, as daily means or hourly bins, so
+  // it lines up with whichever air series is on screen. `coldest` takes the
+  // coldest sump instead of the mean: the surface the dew point is judged
+  // against.
+  function waterSeries(daily, coldest) {
     var byKey = {};
     if (daily) {
       (state.data.daily || []).forEach(function (d) {
@@ -3838,7 +3840,7 @@ footer.notes code{font-variant-numeric:tabular-nums;font-size:11.5px;background:
     }).sort(function (x, y) { return x - y; }).map(function (k) {
       var xs = byKey[k], sum = 0;
       xs.forEach(function (v) { sum += v; });
-      return { t: k, v: sum / xs.length };
+      return { t: k, v: coldest ? Math.min.apply(null, xs) : sum / xs.length };
     });
   }
 
@@ -3860,10 +3862,44 @@ footer.notes code{font-variant-numeric:tabular-nums;font-size:11.5px;background:
     return { n: N, mean: M, sd: Math.sqrt(V / N), min: mn, max: mx };
   }
 
-  function airChart(host, def, withWater) {
+  function nearestPoint(arr, tv) {
+    var best = null, bd = Infinity;
+    arr.forEach(function (p) { var d = Math.abs(p.t - tv); if (d < bd) { bd = d; best = p; } });
+    return best;
+  }
+
+  // `opts.dew` turns the chart into the dew point chart: the coldest sump
+  // instead of mean water, the outside air's dew point when there is one,
+  // and a red wash wherever the dew point came within 1 °C of the coldest
+  // sump, the point at which sump and tank walls start to sweat.
+  function airChart(host, def, withWater, opts) {
+    opts = opts || {};
+    var dew = !!opts.dew;
     var daily = airDrawDaily();
     var series = daily ? airDaily(def.key) : airRaw(def.key);
-    var water = withWater ? waterSeries(daily) : [];
+    var water = (withWater || dew) ? waterSeries(daily, dew) : [];
+    var outside = [];
+    if (dew && !daily) {
+      var wr = (state.data.window || {}).readings || [];
+      var ww = airWindow();
+      // One line, not two: the airport's whole-degree readings while it is
+      // reporting, the model's overnight, as the window advice does.
+      var lastMetar = -Infinity;
+      wr.forEach(function (r) { if (r[0] === "metar") lastMetar = Math.max(lastMetar, r[1]); });
+      wr.forEach(function (r) {
+        if (r[4] === null || r[4] === undefined || r[1] < ww.from || r[1] > ww.to) return;
+        outside.push({ t: r[1], v: r[4], src: r[0] });
+      });
+      outside.sort(function (p, q) { return p.t - q.t; });
+      // Where both sources cover the same hour, keep the airport.
+      var kept = [];
+      outside.forEach(function (p) {
+        if (p.src === "model" && outside.some(function (q) {
+          return q.src === "metar" && Math.abs(q.t - p.t) < 5400; })) return;
+        kept.push(p);
+      });
+      outside = kept;
+    }
     // Water is only drawn where there is air to compare it with.
     if (series.length && water.length) {
       var a0 = series[0].t, a1 = series[series.length - 1].t;
@@ -3876,12 +3912,14 @@ footer.notes code{font-variant-numeric:tabular-nums;font-size:11.5px;background:
     head.className = "detail-head";
     var h2 = document.createElement("h2");
     h2.textContent = "Nursery air · " + def.label;
+    if (dew) h2.textContent = "Nursery air · Dew point against the coldest sump";
     head.appendChild(h2);
     var meta = document.createElement("span");
     meta.className = "meta";
     var devs = (airData().devices || []);
     meta.textContent = (devs[0] && devs[0].location ? devs[0].location + " · " : "") +
-      (def.band ? "expected " + def.band[0] + "–" + def.band[1] + " " + def.unit : "");
+      (def.band ? "expected " + def.band[0] + "–" + def.band[1] + " " + def.unit : "") +
+      (dew ? "worked out from air temperature and humidity" : "");
     head.appendChild(meta);
     box.appendChild(head);
 
@@ -3909,8 +3947,14 @@ footer.notes code{font-variant-numeric:tabular-nums;font-size:11.5px;background:
     } else {
       item("var(--series)", "reading");
     }
-    if (water.length) item("var(--teal)", daily ? "mean water temperature, all sumps (daily)"
-                                                : "mean water temperature, all sumps (hourly)");
+    if (water.length) item("var(--teal)", dew
+      ? (daily ? "coldest sump (daily means)" : "coldest sump (hourly)")
+      : daily ? "mean water temperature, all sumps (daily)"
+              : "mean water temperature, all sumps (hourly)");
+    if (outside.length) item("var(--band-line)", "outside air dew point", true);
+    if (dew) item("var(--crit-bg)", daily
+      ? "dew point came within 1 °C of the coldest sump that day"
+      : "within 1 °C of the coldest sump: walls sweating");
     if (def.band) item("var(--band-line)", "expected range", true);
     box.appendChild(legend);
 
@@ -3939,6 +3983,11 @@ footer.notes code{font-variant-numeric:tabular-nums;font-size:11.5px;background:
       (daily ? [p.min, p.max] : [p.v]).forEach(function (v) { if (v < lo) lo = v; if (v > hi) hi = v; });
     });
     water.forEach(function (p) { if (p.v < lo) lo = p.v; if (p.v > hi) hi = p.v; });
+    if (outside.length) {
+      var oa0 = series[0].t, oa1 = series[series.length - 1].t;
+      outside = outside.filter(function (p) { return p.t >= oa0 && p.t <= oa1; });
+      outside.forEach(function (p) { if (p.v < lo) lo = p.v; if (p.v > hi) hi = p.v; });
+    }
     if (def.band) {
       var dataSpan = Math.max(hi - lo, 1);
       if (def.band[0] < lo && def.band[0] > lo - dataSpan * 0.6) lo = def.band[0];
@@ -3982,11 +4031,43 @@ footer.notes code{font-variant-numeric:tabular-nums;font-size:11.5px;background:
       node.appendChild(svg("path", { d: d, fill: "none", stroke: colour, "stroke-width": width,
         "stroke-linejoin": "round", "vector-effect": "non-scaling-stroke" }));
     }
+    // Red wash wherever the dew point sat within 1 °C of the coldest sump,
+    // merged into runs so a damp night reads as one block. Drawn before the
+    // bands and lines so they sit on top of it.
+    if (dew && water.length) {
+      // Daily: the day's highest dew point, so a damp night is not hidden
+      // inside a drier day's average.
+      var key0 = daily ? "max" : "v", tol = daily ? DAY : 3600;
+      var maxGap = daily ? DAY : 3 * 3600;
+      var runs = [], run = null;
+      series.forEach(function (p, i) {
+        var wv = nearestPoint(water, p.t);
+        var wet = wv && Math.abs(wv.t - p.t) <= tol && wv.v - p[key0] < 1;
+        var prev = series[i - 1], next = series[i + 1];
+        var lo2 = p.t - Math.min(prev ? p.t - prev.t : maxGap, maxGap) / 2;
+        var hi2 = p.t + Math.min(next ? next.t - p.t : maxGap, maxGap) / 2;
+        if (daily) { lo2 = p.t - DAY / 2; hi2 = p.t + DAY / 2; }
+        if (wet) {
+          if (run && lo2 - run.b <= 1) run.b = hi2;
+          else { run = { a: lo2, b: hi2 }; runs.push(run); }
+        } else run = null;
+      });
+      runs.forEach(function (r) {
+        var xa = x(Math.max(t0, r.a)), xb = x(Math.min(t1, r.b));
+        node.appendChild(svg("rect", { x: xa, y: m.top, width: Math.max(1, xb - xa),
+          height: H - m.top - m.bottom, fill: "var(--crit-bg)" }));
+      });
+    }
     if (daily) {
       band(function (p) { return p.max; }, function (p) { return p.min; }, "var(--series-faint)");
       band(function (p) { return p.mean + p.sd; }, function (p) { return p.mean - p.sd; }, "var(--sd-wash)");
     }
     if (water.length > 1) line(water, "v", "var(--teal)", 1.8);
+    if (outside.length > 1) {
+      var od = outside.map(function (p, i) { return (i ? "L" : "M") + x(p.t) + "," + y(p.v); }).join("");
+      node.appendChild(svg("path", { d: od, fill: "none", stroke: "var(--band-line)", "stroke-width": 1.5,
+        "stroke-dasharray": "5 4", "vector-effect": "non-scaling-stroke" }));
+    }
     line(series, daily ? "mean" : "v", "var(--series)", 2);
 
     // hover: nearest point in time, with the water value at that moment
@@ -4025,7 +4106,12 @@ footer.notes code{font-variant-numeric:tabular-nums;font-size:11.5px;background:
         tip.appendChild(row(def.label, fmt(p.v, def.precision) + u));
       }
       var wv = water.length ? nearest(water, p.t) : null;
-      if (wv && Math.abs(wv.t - p.t) <= (daily ? DAY : 3600)) tip.appendChild(row("water", fmt(wv.v, 2) + " °C"));
+      if (wv && Math.abs(wv.t - p.t) <= (daily ? DAY : 3600)) {
+        tip.appendChild(row(dew ? "coldest sump" : "water", fmt(wv.v, dew ? 1 : 2) + " °C"));
+        if (dew) tip.appendChild(row("gap", fmt(wv.v - (daily ? p.mean : p.v), 1) + " °C"));
+      }
+      var ov = outside.length ? nearest(outside, p.t) : null;
+      if (ov && Math.abs(ov.t - p.t) <= 5400) tip.appendChild(row("outside", fmt(ov.v, 1) + " °C"));
       var left = (x(p.t) / W) * rect.width;
       tip.style.left = Math.min(Math.max(left + 12, 0), rect.width - 160) + "px";
       tip.style.top = "8px";
@@ -4035,7 +4121,7 @@ footer.notes code{font-variant-numeric:tabular-nums;font-size:11.5px;background:
   }
 
   function airTable(host) {
-    var a = airData(), keys = (a.parameters || []);
+    var a = airData(), keys = (a.parameters || []).concat(a.derived || []);
     var details = document.createElement("details");
     details.className = "table-block";
     var summary = document.createElement("summary");
@@ -4122,13 +4208,18 @@ footer.notes code{font-variant-numeric:tabular-nums;font-size:11.5px;background:
     (a.parameters || []).forEach(function (def) {
       airChart(host, def, state.airCompare && def.key === "air_temperature");
     });
+    (a.derived || []).forEach(function (def) {
+      if (def.key === "dew_point") airChart(host, def, false, { dew: true });
+    });
 
     var note = document.createElement("p");
     note.className = "model-note";
     var first = (a.daily || []).length ? a.daily[0].day : null;
     note.textContent = "The sensor reports when a value changes, so a still room produces fewer readings. " +
       (first ? "Air records start on " + fmtDate(first) + ". " : "") +
-      "Water temperature is the mean of every sump reporting at the time.";
+      "Water temperature is the mean of every sump reporting at the time. " +
+      "The dew point is worked out from each air reading; anything colder than it collects " +
+      "condensation, so the dew point chart sets it against the coldest sump.";
     host.appendChild(note);
     airTable(host);
   }

@@ -525,6 +525,18 @@ def _ambient(store, config: dict[str, Any], now: int, window_days: int,
     if not keys:
         return {"enabled": False}
 
+    # Dew point, worked out from each reading's temperature and humidity. It
+    # is carried as a column and in the daily statistics, so it charts, tables
+    # and exports like a measured value, but it is listed under `derived`, not
+    # `parameters`: the sensor does not measure it, and the summary chips
+    # already show it with its own traffic light.
+    from .outdoor import dew_point as _dew
+    for r in rows:
+        t, rh = r.get("air_temperature"), r.get("humidity")
+        r["dew_point"] = (round(_dew(float(t), float(rh)), 2)
+                          if t is not None and rh is not None and float(rh) > 0 else None)
+    derived_keys = ["dew_point"] if any(r["dew_point"] is not None for r in rows) else []
+
     reference = cfg.get("reference") or {}
     parameters = [
         {
@@ -573,7 +585,7 @@ def _ambient(store, config: dict[str, Any], now: int, window_days: int,
 
     raw_cutoff = now - raw_days * DAY
     readings = [
-        [r["device_id"], int(r["reading_time"])] + [_round(r.get(k)) for k in keys]
+        [r["device_id"], int(r["reading_time"])] + [_round(r.get(k)) for k in keys + derived_keys]
         for r in rows
         if int(r["reading_time"]) >= raw_cutoff
     ]
@@ -601,12 +613,16 @@ def _ambient(store, config: dict[str, Any], now: int, window_days: int,
         "enabled": True,
         "devices": devices,
         "parameters": parameters,
-        "columns": ["device_id", "t"] + keys,
+        "derived": [
+            {"key": "dew_point", "label": "Dew point", "unit": "°C", "precision": 1,
+             "band": None}
+        ] if derived_keys else [],
+        "columns": ["device_id", "t"] + keys + derived_keys,
         "stale_after": ambient_stale,
         "latest": latest,
         "readings": readings,
         "daily": _daily_stats(
-            [dict(r, device_id=r["device_id"]) for r in rows], keys
+            [dict(r, device_id=r["device_id"]) for r in rows], keys + derived_keys
         ),
     }
 
