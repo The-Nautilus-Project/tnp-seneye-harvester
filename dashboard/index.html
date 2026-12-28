@@ -236,6 +236,24 @@ td.st-offline{background:var(--off-bg);color:var(--muted)}
 .air-chip.win-close{border-color:var(--warn-edge);background:var(--warn-bg)}
 .air-chip.win-close b{color:var(--warning)}
 .air-chip.win-either b{color:var(--ink-2)}
+/* The cog that opens the list of sumps the coldest-sump checks use. */
+.air-cog{cursor:pointer;font:inherit;align-items:center;color:var(--ink-2)}
+.air-cog svg{width:17px;height:17px;flex:none;fill:var(--blue)}
+.air-cog:hover,.air-cog[aria-expanded="true"]{border-color:var(--blue)}
+.air-cog.custom{border-style:dashed}
+.ov-check{margin-top:10px;padding:14px 16px;border:1px solid var(--blue);background:var(--surface);font-size:13.5px;color:var(--ink-2)}
+.ov-check[hidden]{display:none}
+.ov-check h3{margin:0 0 4px;font-size:15px;color:var(--ink)}
+.ov-check p{margin:0 0 10px;max-width:70ch}
+.ov-check .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:6px 18px;margin:0 0 12px}
+.ov-check label{display:flex;align-items:center;gap:8px;cursor:pointer;padding:3px 0}
+.ov-check input{width:17px;height:17px;accent-color:var(--blue);flex:none}
+.ov-check label b{color:var(--ink);font-weight:700}
+.ov-check label .t{margin-left:auto;font-variant-numeric:tabular-nums;color:var(--muted)}
+.ov-check .row{display:flex;flex-wrap:wrap;align-items:center;gap:10px}
+.ov-check button{font:inherit;padding:5px 12px;border:1px solid var(--rule);background:var(--surface);color:var(--ink-2);cursor:pointer}
+.ov-check button.primary{border-color:var(--blue);color:var(--blue);font-weight:600}
+.ov-check .note{font-size:12px;color:var(--muted)}
 /* Dew point, coloured by how far it sits below the coldest sump. */
 .air-chip.dp-ok{border-color:var(--good-edge);background:var(--good-bg)}
 .air-chip.dp-ok b{color:var(--good)}
@@ -578,6 +596,7 @@ footer.notes code{font-variant-numeric:tabular-nums;font-size:11.5px;background:
     </div>
     <div class="ov-banner" id="ov-banner"></div>
     <div class="ov-air" id="ov-air" hidden></div>
+    <div class="ov-check" id="ov-check" hidden></div>
     <div class="ov-wrap"><table class="ov-table" id="ov-table"></table></div>
     <div class="ov-key" id="ov-key"></div>
   </section>
@@ -1273,11 +1292,52 @@ footer.notes code{font-variant-numeric:tabular-nums;font-size:11.5px;background:
     var g = Math.log(rh / 100) + 17.625 * t / (243.04 + t);
     return 243.04 * g / (17.625 - g);
   }
+  // Which sumps the window's cold-water guard protects. The default comes
+  // from config.json (window.check_exclude), the same list the harvester
+  // uses for its window advice. The cog beside the air readings can change
+  // it, and that choice is kept in this browser only: other phones and
+  // computers carry on with the default. The condensation checks never use
+  // this list: any cold surface sweats, planted or not.
+  var CHECK_KEY = "tnp-nursery-check-exclude";
+  function defaultExclude() { return ((state.data.window || {}).check_exclude || []).map(String); }
+  function checkExclude() {
+    try {
+      var raw = window.localStorage.getItem(CHECK_KEY);
+      if (raw) { var a = JSON.parse(raw); if (Array.isArray(a)) return a.map(String); }
+    } catch (e) { /* storage blocked, e.g. in an embedded frame: use the default */ }
+    return defaultExclude();
+  }
+  function setCheckExclude(list) {
+    try {
+      if (list === null) window.localStorage.removeItem(CHECK_KEY);
+      else window.localStorage.setItem(CHECK_KEY, JSON.stringify(list));
+    } catch (e) { /* not saved; the choice lasts until the page reloads */ }
+    checkMemo = list;
+  }
+  var checkMemo;   // the choice made this visit, in case storage is blocked
+  function currentExclude() { return checkMemo !== undefined && checkMemo !== null ? checkMemo : checkExclude(); }
+  function sameSet(a, b) {
+    if (a.length !== b.length) return false;
+    return a.every(function (x) { return b.indexOf(x) >= 0; });
+  }
+  function checkIsDefault() { return sameSet(currentExclude(), defaultExclude()); }
+  // Device ids left out, as a lookup.
+  function excludedIds() {
+    var codes = currentExclude(), out = {};
+    (state.data.devices || []).forEach(function (d) {
+      if (codes.indexOf(String(d.sump)) >= 0) out[String(d.device_id)] = true;
+    });
+    return out;
+  }
+
   // The coldest sump the probes reported in the last two hours: the coldest
-  // surface in the nursery that the page can see.
-  function coldestSump() {
-    var best = null, now = today();
+  // surface in the nursery that the page can see. Every sump, for the
+  // condensation checks; `protectedOnly` keeps to the ticked sumps, for the
+  // window's cold-water guard.
+  function coldestSump(protectedOnly) {
+    var best = null, now = today(), skip = protectedOnly ? excludedIds() : {};
     Object.keys(state.data.latest || {}).forEach(function (id) {
+      if (skip[String(id)]) return;
       var l = state.data.latest[id];
       var v = l && l.values ? l.values.temperature : null;
       if (v === null || v === undefined || now - l.t > 7200) return;
@@ -1460,7 +1520,8 @@ footer.notes code{font-variant-numeric:tabular-nums;font-size:11.5px;background:
     if (win.enabled) {
       var wAge = today() - (win.generated_at || 0);
       var wStale = wAge > (win.stale_after || 10800);
-      var action = wStale ? "unknown" : win.action;
+      var adv = windowAdvice(win);
+      var action = wStale ? "unknown" : adv.action;
       var wc = document.createElement("div");
       wc.className = "air-chip" + (action === "open" ? " win-open"
         : action === "close" ? " win-close" : action === "either" ? " win-either" : " off");
@@ -1486,7 +1547,7 @@ footer.notes code{font-variant-numeric:tabular-nums;font-size:11.5px;background:
       wc.title = (wStale
           ? "The last advice was worked out at " + fmtTime(win.generated_at, true) +
             ", too long ago to go by. Check the harvest is still running."
-          : (win.reasons || []).join(" ")) +
+          : adv.reasons.join(" ")) +
         (ins.absolute_humidity != null
           ? " Inside: " + fmt(ins.air_temperature, 1) + " °C, " + fmt(ins.humidity, 0) +
             "%, " + fmt(ins.absolute_humidity, 1) + " g/m³ of water, dew point " +
@@ -1495,7 +1556,8 @@ footer.notes code{font-variant-numeric:tabular-nums;font-size:11.5px;background:
           ? " Outside: " + fmt(outs.air_temperature, 1) + " °C, " + fmt(outs.humidity, 0) +
             "%, " + fmt(outs.absolute_humidity, 1) + " g/m³ of water" +
             (srcName ? ", from the " + srcName + " at " + fmtTime(outs.t, true) : "") + "." : "") +
-        (win.coldest_sump != null ? " Coldest sump " + fmt(win.coldest_sump, 1) + " °C." : "") +
+        (adv.coldest != null ? " Coldest protected sump" + (adv.name ? " " + adv.name : "") + " " +
+          fmt(adv.coldest, 1) + " °C" + checkedNote() + "." : "") +
         " The comparison is grams of water per cubic metre, not the humidity percentage," +
         " because colder air outside can show a higher percentage while holding less water." +
         " This is advice only: nothing on this page opens or closes anything.";
@@ -1563,7 +1625,142 @@ footer.notes code{font-variant-numeric:tabular-nums;font-size:11.5px;background:
       }
     }
 
+    if (shown) { box.appendChild(checkCog()); shown++; }
     box.hidden = shown === 0;
+    renderCheckPanel();
+  }
+
+  // " (7 of 9 sumps)" when some sumps are left out of the guard, else "".
+  function checkedNote() {
+    var all = (state.data.devices || []).length, out = Object.keys(excludedIds()).length;
+    return out ? " (" + (all - out) + " of " + all + " sumps)" : "";
+  }
+
+  // The window advice, redone here for the sumps that are ticked. Only the
+  // cold-water guard depends on which sumps count; the rest (rain, and the
+  // inside and outside water content) comes from the harvester as it is.
+  // Same wording and thresholds as harvester/outdoor.py advise().
+  function windowAdvice(win) {
+    var cs = coldestSump(true);
+    var a = { action: win.action, reasons: (win.reasons || []).slice(),
+              coldest: cs ? cs.v : null, name: cs ? cs.name : "" };
+    var outs = win.outside || {}, th = win.thresholds || {};
+    if (win.action === "unknown" || win.difference === null || win.difference === undefined ||
+        outs.wet === 1) return a;
+    var tOut = outs.air_temperature, floor = th.sump_floor_c, diff = win.difference;
+    if (cs && floor !== null && floor !== undefined && tOut !== null && tOut !== undefined &&
+        cs.v < floor && tOut < cs.v) {
+      a.action = "close";
+      a.reasons = ["The coldest sump is down to " + fmt(cs.v, 1) + " °C and the air outside " +
+        "is colder still, so an open window would keep cooling the water."];
+    } else if (diff >= (th.open_margin_gm3 !== undefined ? th.open_margin_gm3 : 0.5)) {
+      a.action = "open";
+      a.reasons = ["The air outside holds " + fmt(diff, 1) + " g/m³ less water than the air " +
+        "inside, so letting it in will dry the nursery."];
+    } else if (diff <= (th.close_margin_gm3 !== undefined ? th.close_margin_gm3 : 0)) {
+      a.action = "close";
+      a.reasons = ["The air outside holds as much water as the air inside, or more, so an " +
+        "open window would add moisture, not remove it."];
+    } else {
+      a.action = "either";
+      a.reasons = ["Inside and outside hold about the same amount of water, so the window " +
+        "makes little difference right now."];
+    }
+    return a;
+  }
+
+  // The cog at the end of the air readings: which sumps the Window chip's
+  // cold-water guard protects.
+  function checkCog() {
+    var all = (state.data.devices || []).length, out = Object.keys(excludedIds()).length;
+    var b = document.createElement("button");
+    b.type = "button";
+    b.className = "air-chip air-cog" + (checkIsDefault() ? "" : " custom");
+    b.setAttribute("aria-expanded", state.checkOpen ? "true" : "false");
+    b.setAttribute("aria-controls", "ov-check");
+    b.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19.4 13a7.6 7.6 0 0 0 0-2l2.1-1.6-2-3.5-2.5 1a7.4 7.4 0 0 0-1.7-1L15 3.3h-4l-.4 2.6a7.4 7.4 0 0 0-1.7 1l-2.5-1-2 3.5L6.6 11a7.6 7.6 0 0 0 0 2l-2.1 1.6 2 3.5 2.5-1a7.4 7.4 0 0 0 1.7 1l.4 2.6h4l.4-2.6a7.4 7.4 0 0 0 1.7-1l2.5 1 2-3.5zM13 15.5a3.5 3.5 0 1 1 0-7 3.5 3.5 0 0 1 0 7z" transform="translate(-1 0)"/></svg>';
+    var t = document.createElement("span");
+    t.className = "when";
+    t.textContent = "window protects " + (all - out) + " of " + all + " sumps";
+    b.appendChild(t);
+    b.title = "Choose which sumps the Window chip keeps from getting too cold. " +
+      "The dew point checks always use every sump. " +
+      (out ? "Left out now: " + currentExclude().join(", ") + "." : "All sumps are in.") +
+      (checkIsDefault() ? "" : " This browser is using its own choice, not the default.");
+    b.addEventListener("click", function () {
+      state.checkOpen = !state.checkOpen;
+      renderOverview();
+      scheduleHeightReport();
+    });
+    return b;
+  }
+
+  function renderCheckPanel() {
+    var p = el("ov-check");
+    if (!p) return;
+    p.textContent = "";
+    p.hidden = !state.checkOpen || el("ov-air").hidden;
+    if (p.hidden) return;
+    var h = document.createElement("h3");
+    h.textContent = "Sumps whose water the window should protect";
+    p.appendChild(h);
+    var intro = document.createElement("p");
+    intro.textContent = "On a cold night the Window chip says close when the coldest ticked sump is " +
+      "below " + fmt(((state.data.window || {}).thresholds || {}).sump_floor_c, 1) + " °C and the air " +
+      "outside is colder still. Untick a sump whose water temperature does not matter for now, such as " +
+      "an empty row. The dew point chip, chart and sweating hours are not affected: they always use " +
+      "every sump, because an empty tank's walls drip just the same.";
+    p.appendChild(intro);
+
+    var excl = currentExclude(), grid = document.createElement("div"), now = today();
+    grid.className = "grid";
+    (state.data.devices || []).forEach(function (d) {
+      var code = String(d.sump || d.device_id);
+      var lab = document.createElement("label");
+      var cb = document.createElement("input");
+      cb.type = "checkbox";
+      cb.checked = excl.indexOf(code) < 0;
+      cb.addEventListener("change", function () {
+        var list = currentExclude().filter(function (c) { return c !== code; });
+        if (!cb.checked) list.push(code);
+        setCheckExclude(sameSet(list, defaultExclude()) ? null : list);
+        renderAll();
+      });
+      lab.appendChild(cb);
+      var name = document.createElement("b");
+      name.textContent = code;
+      lab.appendChild(name);
+      if (d.tanks && d.tanks.length) lab.appendChild(document.createTextNode(" " + d.tanks.join(", ")));
+      var l = (state.data.latest || {})[d.device_id];
+      var v = l && l.values ? l.values.temperature : null;
+      var tv = document.createElement("span");
+      tv.className = "t";
+      tv.textContent = v === null || v === undefined ? "no reading"
+        : fmt(v, 1) + " °C" + (now - l.t > 7200 ? " (old)" : "");
+      lab.appendChild(tv);
+      grid.appendChild(lab);
+    });
+    p.appendChild(grid);
+
+    var row = document.createElement("div");
+    row.className = "row";
+    var done = document.createElement("button");
+    done.type = "button"; done.className = "primary"; done.textContent = "Done";
+    done.addEventListener("click", function () { state.checkOpen = false; renderOverview(); scheduleHeightReport(); });
+    row.appendChild(done);
+    var reset = document.createElement("button");
+    reset.type = "button"; reset.textContent = "Back to the default";
+    reset.disabled = checkIsDefault();
+    reset.addEventListener("click", function () { setCheckExclude(null); renderAll(); });
+    row.appendChild(reset);
+    var note = document.createElement("span");
+    note.className = "note";
+    var def = defaultExclude();
+    note.textContent = "Saved in this browser only. The default, used everywhere else, " +
+      (def.length ? "leaves out " + def.join(", ") : "includes every sump") +
+      " and is set in config.json (window.check_exclude).";
+    row.appendChild(note);
+    p.appendChild(row);
   }
 
   // Opens the detail chart for one sump, optionally switching to a named

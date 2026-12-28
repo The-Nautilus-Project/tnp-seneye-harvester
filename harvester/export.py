@@ -628,6 +628,22 @@ def _ambient(store, config: dict[str, Any], now: int, window_days: int,
     }
 
 
+def _excluded_devices(store, config: dict[str, Any]) -> set[str]:
+    """Device ids of the sumps that `window.check_exclude` leaves out of the
+    window's cold-water guard: a row with nothing growing in it can run
+    colder than the planted tanks without that mattering to the plants. The
+    condensation checks never use this list, because any cold surface
+    sweats, planted or not."""
+    codes = {str(c) for c in ((config.get("window") or {}).get("check_exclude") or [])}
+    if not codes:
+        return set()
+    try:
+        devs = store.query("SELECT device_id, sump_code FROM devices")
+    except Exception:
+        return set()
+    return {str(d["device_id"]) for d in devs if d.get("sump_code") in codes}
+
+
 def _sweat_hours(store, rows: list[dict[str, Any]]) -> list[list[int]]:
     """Hours each day that the dew point sat within 1 °C of the coldest sump.
 
@@ -635,7 +651,8 @@ def _sweat_hours(store, rows: list[dict[str, Any]]) -> list[list[int]]:
     thirty days of individual readings and the count needs the air and the
     water at the same hour. For each UTC hour: the highest dew point the air
     sensor reported, against the lowest temperature any sump reported in that
-    hour, or the hour either side when a sump missed it. Returned as
+    hour, or the hour either side when a sump missed it. Every sump counts,
+    planted or not: an empty tank's walls drip just the same. Returned as
     [day start, hours within 1 °C, hours compared].
     """
     dew_by_hour: dict[int, float] = {}
@@ -715,9 +732,13 @@ def _window(store, config: dict[str, Any], now: int, ambient: dict[str, Any],
                 inside, inside_t = entry.get("values"), int(entry["t"])
 
     # The coldest sump the Seneye probes have reported in the last two hours.
-    # Older readings say nothing about whether the water is cold now.
-    temps = [v["values"].get("temperature") for v in latest.values()
-             if now - int(v["t"]) <= 2 * 3600
+    # Older readings say nothing about whether the water is cold now. This
+    # feeds the cold-water guard only, so sumps in `check_exclude` (water
+    # the window need not protect) are left out.
+    excluded = _excluded_devices(store, config)
+    temps = [v["values"].get("temperature") for did, v in latest.items()
+             if str(did) not in excluded
+             and now - int(v["t"]) <= 2 * 3600
              and v["values"].get("temperature") is not None]
     coldest = min(temps) if temps else None
 
@@ -754,6 +775,7 @@ def _window(store, config: dict[str, Any], now: int, ambient: dict[str, Any],
                         absolute_humidity=advice.get("outside_ah")) if chosen else None,
         "difference": advice.get("difference"),
         "coldest_sump": _round(coldest),
+        "check_exclude": [str(c) for c in (cfg.get("check_exclude") or [])],
         "thresholds": {
             "open_margin_gm3": cfg["open_margin_gm3"],
             "close_margin_gm3": cfg["close_margin_gm3"],

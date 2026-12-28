@@ -641,6 +641,19 @@ The dew point is worked out at export time from each air reading and carried
 in `ambient.readings`, the daily statistics and the CSV downloads, listed
 under `ambient.derived` because the sensor does not measure it.
 
+**Which sumps count.** The condensation checks (the dew point chip, the dew
+point chart and the hours of sweating walls) always use every sump. Any cold
+surface sweats, and an empty tank's walls drip just the same as a planted
+one's. The window's cold-water guard is different: it exists to keep the
+plants' water warm, so it only needs the sumps with something growing in
+them. `window.check_exclude` in `config.json` lists sumps it can ignore,
+such as an empty row, and the harvester uses that list for its window
+advice. The cog at the end of the air chips opens a list of every sump, with
+its latest temperature, and unticking one there redoes the Window chip
+straight away. That choice is saved in that browser only (`localStorage`);
+every other phone or computer carries on with the default, and "Back to the
+default" clears it. A dashed cog means the browser is using its own choice.
+
 Everything is in `config.json > window`. Set `enabled` to `false` to remove
 the chips and stop the requests. Like the chillers, nothing here switches
 anything: it is advice for whoever is in the nursery.

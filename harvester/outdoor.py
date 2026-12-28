@@ -56,6 +56,8 @@ DEFAULTS = {
     "close_margin_gm3": 0.0,
     "sump_floor_c": 14.0,
     "stale_hours": 3,
+    # Sumps left out of the coldest-sump checks, by sump code.
+    "check_exclude": [],
 }
 
 

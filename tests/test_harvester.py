@@ -2274,6 +2274,60 @@ class TestWindowAdvice(unittest.TestCase):
         self.assertAlmostEqual(amb["readings"][-1][i], 13.2, delta=0.1)
         self.assertIn("dew_point", amb["daily"][-1])
 
+    def _two_sumps(self, now, cold=13.4, warm=15.0):
+        """A store with an empty row's sump (SB34, cold) and a planted one
+        (SC34, warm), both reporting now, and a damp nursery."""
+        store = Store("sqlite:///:memory:")
+        store.migrate()
+        store.upsert_device("1", "SB34", 1, "SB34", "B", "SB34", now)
+        store.upsert_device("2", "SC34", 1, "SC34", "C", "SC34", now)
+        store.insert_readings([
+            {"device_id": "1", "reading_time": now - 600, "fetched_at": now, "temperature": cold},
+            {"device_id": "2", "reading_time": now - 600, "fetched_at": now, "temperature": warm},
+        ])
+        return store
+
+    def test_excluded_sumps_are_left_out_of_the_window_advice(self):
+        now = int(time.time())
+        store = self._two_sumps(now)
+        store.insert_ambient([{"device_id": "airSensor", "reading_time": now - 600,
+                               "air_temperature": 16.0, "humidity": 80,
+                               "battery": None, "online": 1}])
+        store.insert_outdoor([{"source": "metar", "reading_time": now - 900, "fetched_at": now,
+                               "air_temperature": 13.0, "humidity": 70, "dew_point": None,
+                               "wet": 0, "detail": None}])
+        win = build_payload(store, PLUG_CONFIG, 30, 30)["window"]
+        # Every sump in: the cold empty row keeps the window shut.
+        self.assertEqual(win["coldest_sump"], 13.4)
+        self.assertEqual(win["action"], "close")
+        self.assertEqual(win["check_exclude"], [])
+        # Row B left out: the planted sump is warm, and the drier air says open.
+        config = dict(PLUG_CONFIG, window={"check_exclude": ["SB34"]})
+        win = build_payload(store, config, 30, 30)["window"]
+        self.assertEqual(win["coldest_sump"], 15.0)
+        self.assertEqual(win["action"], "open")
+        self.assertEqual(win["check_exclude"], ["SB34"])
+
+    def test_sweat_hours_count_every_sump_within_a_degree(self):
+        from harvester.export import _sweat_hours
+        day = 1798416000                      # a UTC midnight
+        store = Store("sqlite:///:memory:")
+        store.migrate()
+        rows, water = [], []
+        for h in range(4):
+            t = day + h * 3600 + 600
+            # Dew point 12.5 all four hours. SB34 at 13.0 (within 1 degree),
+            # SC34 at 15.0 (2.5 clear). Hour 3 has no water reading at all
+            # and borrows hour 2's.
+            rows.append({"reading_time": t, "dew_point": 12.5})
+            if h < 3:
+                water += [{"device_id": "1", "reading_time": t, "fetched_at": t, "temperature": 13.0},
+                          {"device_id": "2", "reading_time": t, "fetched_at": t, "temperature": 15.0}]
+        store.insert_readings(water)
+        # Every sump counts, planted or not: SB34 sweats all four hours.
+        self.assertEqual(_sweat_hours(store, rows), [[day, 4, 4]])
+        self.assertEqual(_sweat_hours(store, []), [])
+
     def test_can_be_switched_off(self):
         store = Store("sqlite:///:memory:")
         store.migrate()
